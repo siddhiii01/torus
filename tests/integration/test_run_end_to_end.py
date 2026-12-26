@@ -823,7 +823,7 @@ def test_cli_unknown_template_is_a_config_error(
 def test_transcribed_values_skip_crops_and_all_reach_review(
     page_png: tuple[Path, SynthPage],
 ) -> None:
-    """A field printed twice keeps both values, for a person to choose from."""
+    """A field printed twice: one value in the cell, both in the note."""
     path, page = page_png
     entry = next(e for e in page.meta["fields"] if e["field_key"] == "mobile_no")
     tile = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
@@ -860,9 +860,57 @@ def test_transcribed_values_skip_crops_and_all_reach_review(
     readers = TranscribingReaders(page, {"local_vlm": "general_vlm"})
     report = run_files([path], _vision_ctx(page, readers))
     value = report.results[0].rows[0][entry["field_key"]]
-    assert value.value == "9876543210 | 9123456780"
+    assert value.value == "9876543210"
+    assert "9123456780" in (value.reason or "")
     assert value.status.value == "needs_review"
     assert "home" in (value.reason or "") and "work" in (value.reason or "")
+
+
+def test_rebuild_from_saved_readings_equals_the_run(
+    page_png: tuple[Path, SynthPage],
+) -> None:
+    from torus.core.models import TranscribedText
+    from torus.readers.general_vlm.transcription import locate_texts
+    from torus.service.readings import SavedReadings, rebuild
+
+    path, page = page_png
+    entry = next(e for e in page.meta["fields"] if e["field_key"] == "mobile_no")
+    piece = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
+    texts: list[TranscribedText] = []
+
+    class TranscribingReaders(FakeReaders):
+        def localize_fields(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("page reading should be preferred")
+
+        def localize_page_fields(
+            self, name: str, image: object, fields: Any, **kwargs: Any
+        ) -> FieldLocalizationBatch:
+            label = next(
+                f.synonyms[0] if f.synonyms else f.excel_header
+                for f in fields
+                if f.key == entry["field_key"]
+            )
+            texts.extend(
+                TranscribedText(section=s, label=label, value=v, piece=piece)
+                for s, v in (("home", "9876543210"), ("work", " 9123456780 "))
+            )
+            return FieldLocalizationBatch(
+                fields=locate_texts(texts, fields, page_index=kwargs["page_index"]),
+                texts=texts,
+            )
+
+    saved: list[SavedReadings] = []
+    ctx = _vision_ctx(page, TranscribingReaders(page, {"local_vlm": "general_vlm"}))
+    ctx.on_readings = saved.append
+    live = run_files([path], ctx).results[0]
+    again = rebuild(saved[0], ctx.template, config_hash=ctx.config.config_hash)
+
+    def shown(result: Any) -> list[dict[str, tuple[object, object]]]:
+        return [{k: (v.value, v.status) for k, v in r.items()} for r in result.rows]
+
+    assert any(value for value, _ in shown(live)[0].values())
+    assert shown(again) == shown(live)
+    assert again.unmatched == live.unmatched
 
 
 def test_a_crashing_page_is_reported_and_the_other_pages_still_count(

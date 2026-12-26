@@ -17,7 +17,10 @@ from torus.core.remote_llm import load_remote_llm
 from torus.doctor.report import format_report, run_doctor
 
 if TYPE_CHECKING:
+    from PIL import Image
+
     from torus.config.schemas import TemplateConfig
+    from torus.output.page_images import WordFinder
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -190,6 +193,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--save-images",
+        action="store_true",
+        help=(
+            "Save every image sent to the model, and each page with its values "
+            "marked, under <out>/images. These are customer documents."
+        ),
+    )
+    run.add_argument(
         "--template-xlsx",
         type=Path,
         default=None,
@@ -209,6 +220,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Config directory (default: TORUS_CONFIG_DIR or repo config/).",
     )
+
+    rebuild = sub.add_parser(
+        "rebuild",
+        help="Make the Excel again from saved readings; no model is called.",
+    )
+    rebuild.add_argument(
+        "source", type=Path, help="A <name>_readings.json, or a folder of them."
+    )
+    rebuild.add_argument(
+        "--out", type=Path, default=None, help="Output folder (default: same folder)."
+    )
+    rebuild.add_argument(
+        "--template-xlsx",
+        type=Path,
+        default=None,
+        help="Client workbook to fill a copy of (default: headers from the template).",
+    )
+    rebuild.add_argument("--config-dir", default=None, help="Config directory.")
 
     review = sub.add_parser(
         "review",
@@ -270,6 +299,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_label(args)
     if args.command == "run":
         return _cmd_run(args)
+    if args.command == "rebuild":
+        return _cmd_rebuild(args)
     if args.command == "review":
         return _cmd_review(args)
     if args.command == "reexport":
@@ -507,7 +538,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         one = argparse.Namespace(**{**vars(args), "source": path, "out": out})
         log_path = folder / f"{name}_logs.txt"
         try:
-            code = _run_pipeline(one, log_path=log_path)
+            code = _run_pipeline(
+                one,
+                log_path=log_path,
+                readings_path=folder / f"{name}_readings.json",
+                images_path=(
+                    folder / "images" / name
+                    if getattr(args, "save_images", False)
+                    else None
+                ),
+            )
         except Exception as exc:  # noqa: BLE001 — the other files must still run
             message = f"{path.name}: FILE FAILED ({type(exc).__name__}); no Excel saved"
             print(f"torus run: {message}", file=sys.stderr)
@@ -531,7 +571,77 @@ def _shared_template(template: TemplateConfig, folder: Path) -> Path:
         return path
 
 
-def _run_pipeline(args: argparse.Namespace, log_path: Path | None = None) -> int:
+def _cmd_rebuild(args: argparse.Namespace) -> int:
+    """Write workbooks again from saved readings, without any model."""
+    from torus.config import load_config
+    from torus.output.excel import write_workbook
+    from torus.service.readings import SavedReadings, rebuild
+
+    suffix = "_readings.json"
+    files = (
+        sorted(args.source.glob(f"*{suffix}"))
+        if args.source.is_dir()
+        else [args.source]
+    )
+    if not files:
+        print("torus rebuild: no saved readings found", file=sys.stderr)
+        return 1
+    code = 0
+    try:
+        config = load_config(args.config_dir)
+        for path in files:
+            try:
+                saved = SavedReadings.load(path)
+                template = config.template(saved.template_id)
+                folder = args.out or path.parent
+                folder.mkdir(parents=True, exist_ok=True)
+                name = path.name.removesuffix(suffix)
+                summary = write_workbook(
+                    args.template_xlsx or _shared_template(template, folder),
+                    folder / f"{name}_output.xlsx",
+                    template,
+                    [rebuild(saved, template, config_hash=config.config_hash)],
+                    config.pipeline.output,
+                )
+            except (TorusError, OSError, KeyError) as exc:
+                reason = str(exc) if isinstance(exc, TorusError) else type(exc).__name__
+                print(f"torus rebuild: {path.name}: {reason}", file=sys.stderr)
+                code = 1
+                continue
+            print(f"rows={summary.rows} written={summary.written} {summary.path}")
+    except ConfigError as exc:
+        print(f"torus rebuild: config error: {exc}", file=sys.stderr)
+        return 2
+    return code
+
+
+def _local_word_finder() -> WordFinder | None:
+    """Printed words with positions from Tesseract on this machine, if installed."""
+    from torus.core.errors import ReaderError
+    from torus.core.models import BBox, ReadHint, Region
+    from torus.core.types import RegionKind
+    from torus.readers.tesseract.printed import PrintedReader
+
+    try:
+        reader = PrintedReader()
+    except ReaderError:
+        print("torus run: Tesseract not found; images show pieces, not values")
+        return None
+    whole = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
+
+    def find(image: Image.Image) -> list[tuple[str, BBox]]:
+        region = Region(id="page", page_index=0, bbox=whole, kind=RegionKind.TABLE_CELL)
+        return [(w.text, w.bbox) for w in reader.read_words(image, region, ReadHint())]
+
+    return find
+
+
+def _run_pipeline(
+    args: argparse.Namespace,
+    log_path: Path | None = None,
+    readings_path: Path | None = None,
+    images_path: Path | None = None,
+) -> int:
     from contextlib import nullcontext
 
     from torus.config import load_config
@@ -691,6 +801,17 @@ def _run_pipeline(args: argparse.Namespace, log_path: Path | None = None) -> int
             calibrator=calibrator,
             overwrite_debug=True,
         )
+        if readings_path is not None:
+            # Not an answer sheet yet, but already paid for: keep it first.
+            ctx.on_readings = lambda saved: saved.save(readings_path)
+        if images_path is not None:
+            from torus.output.page_images import PageImages
+
+            ctx.images = PageImages(
+                images_path,
+                names={f.key: f.excel_header for f in template.fields},
+                find_words=_local_word_finder(),
+            )
         run_log = (
             None
             if args.stage_funnel

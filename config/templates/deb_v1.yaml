@@ -16,6 +16,43 @@ one_person_unless_named: true
 secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference]
 # A clearly read address block under these headings gets its own row.
 address_row_sections: [office]
+main_address_words: [residence, residential, permanent, home]
+# An identity card's own address gets a row when it is a different address.
+address_row_page_types: [id_card]
+address_type_codes: {main: H, office: W}
+# Whole values that are form wording, not an answer.
+never_answers: ["Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match"]
+# Lists and printed terms: anything read there is only noted for review.
+review_only_page_types: [checklist, brochure_terms]
+other_source_text: Other page
+document_kinds:
+  - {id: application, page_types: [application_form, form_continuation], source_text: Application form}
+  - {id: voter_card, page_types: [id_card], words: [election commission, elector, voter], number_field: voter_id, source_text: Voter id}
+  - {id: ration_card, page_types: [id_card], words: [ration card, family card, ration], number_field: ration_card, source_text: Ration card}
+  - {id: driving_licence, page_types: [id_card], words: [driving licence, driving license], number_field: dl_no, source_text: DL}
+  - {id: pan_card, page_types: [id_card], words: [income tax department, permanent account number], number_field: pan, source_text: Pan card}
+  - {id: aadhaar_card, page_types: [id_card], words: [aadhaar, unique identification authority], number_field: aadhaar_no, source_text: Aadhaar card}
+  - {id: passport, page_types: [id_card], words: [passport], number_field: passport, source_text: Passport}
+  - {id: passbook, page_types: [bank_statement], words: [passbook, pass book], source_text: Passbook}
+  - {id: sanction_ticket, page_types: [sanction_letter], words: [sanction ticket], source_text: Sanction ticket, code: ST}
+  - {id: sanction_letter, page_types: [sanction_letter], words: [sanction letter], source_text: Sanction letter, code: SL}
+  - {id: sanction_advice, page_types: [sanction_letter], words: [sanction advice], source_text: Sanction advice, code: SA}
+  - {id: promissory_note, page_types: [promissory_note], source_text: DPN, code: DPN}
+  - {id: loan_agreement, page_types: [loan_agreement], source_text: Agreement}
+# Words of the Remark column, in the client's order.
+found_labels:
+  address_line1: Address
+  mobile_no: Contact no
+  landline_no: Landline no
+  email_id: Email
+  savings_account_no: Savings account
+  dl_no: DL
+  aadhaar_no: Aadhaar card
+  pan: Pan card
+  passport: Passport
+  voter_id: Voter id
+  ration_card: Ration card
+  dob: Dob
 repeat_on_address_rows: [customer_name, person_name, gender]
 
 row_key:
@@ -91,8 +128,10 @@ fields:
     look_in: []
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    derived: file_name
+    file_name_pattern: "[0-9]{8,19}"
 
   - key: system_lan
     excel_header: "SYSTEM_LAN"
@@ -143,9 +182,11 @@ fields:
     look_in: []
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
     duplicate_of: bank_lan
+    derived: file_name
+    file_name_pattern: "[0-9]{8,19}"
 
   - key: customer_name
     excel_header: "CUSTOMER_NAME"
@@ -154,7 +195,7 @@ fields:
     type: name
     charset: letters
     validators: []
-    look_in: [application_form, form_continuation, verification_report]
+    look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -177,7 +218,7 @@ fields:
     type: name
     charset: letters
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -272,6 +313,7 @@ fields:
     critical: true
     match: normalised
     passthrough: false
+    output: {value_map: {m: Male, male: Male, f: Female, female: Female}}
     pdf_labels:
       - "Gender"
 
@@ -282,7 +324,7 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -305,7 +347,7 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -324,7 +366,7 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -342,7 +384,7 @@ fields:
     type: text
     charset: letters
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
     match: normalised
@@ -357,7 +399,7 @@ fields:
     type: text
     charset: letters
     validators: []
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
     match: normalised
@@ -374,7 +416,7 @@ fields:
     charset: digits
     length: 6
     validators: [indian_pin]
-    look_in: [application_form, form_continuation, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: true
     match: normalised
@@ -397,15 +439,7 @@ fields:
     match: normalised
     normalize: address_type
     passthrough: false
-    pdf_labels:
-      - "Preferred Mailing Address"
-      - "Current Residence"
-      - "Office"
-      - "Permanent address"
-      - "Business Tele-verification"
-      - "Residence Tele-verification"
-      - "Business Verification Report"
-      - "Residence Verification Report"
+    derived: address_type
 
   - key: address_source
     excel_header: "Address source"
@@ -420,13 +454,7 @@ fields:
     match: normalised
     normalize: address_source
     passthrough: false
-    pdf_labels:
-      - "Application Form"
-      - "TeleVerification Report"
-      - "Business Verification Report"
-      - "Residence Verification Report"
-      - "DRIVING LICENCE"
-      - "FORM NO. 60"
+    derived: address_source
 
   - key: mobile_no
     excel_header: "Mobile No"
@@ -436,14 +464,19 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, form_continuation, verification_report]
+    look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    value_pattern: "[6-9][0-9]{9}"
+    overflow_into: [mobile_no_1, mobile_no_2, mobile_no_3, mobile_no_4]
     pdf_labels:
       - "Mobile"
       - "Mobile #"
+      - "Mobile No"
+      - "Mobile Number"
+      - "Cell No"
 
   - key: mobile_no_1
     excel_header: "Mobile No 1"
@@ -527,6 +560,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    value_pattern: "[A-Z0-9_+]{3,}@[A-Z0-9]{4,}"
+    value_pattern_any_label: true
     pdf_labels:
       - "Preferred e-mail ID"
       - "e-mail"
@@ -540,7 +575,7 @@ fields:
     charset: digits
     validators: []
     look_in: [application_form, form_continuation, verification_report]
-    cardinality: per_person
+    cardinality: per_address
     critical: false
     match: normalised
     passthrough: false
@@ -555,7 +590,7 @@ fields:
     charset: digits
     validators: [indian_landline]
     look_in: [application_form, form_continuation, verification_report]
-    cardinality: per_person
+    cardinality: per_address
     critical: false
     match: normalised
     passthrough: false
@@ -566,6 +601,9 @@ fields:
       - "OFFICE #"
       - "Office Phone Nos."
       - "Office Phone #"
+      - "Phone No"
+      - "Telephone No"
+      - "Landline No"
 
   - key: cin
     excel_header: "CIN "
@@ -587,7 +625,7 @@ fields:
     type: account
     charset: digits
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [application_form, form_continuation, other, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -595,6 +633,8 @@ fields:
     pdf_labels:
       - "Account No."
       - "Savings"
+      - "Savings Account No"
+      - "SB Account No"
 
   - key: source_of_savings_acc_no
     excel_header: "Source of Savings acc No."
@@ -608,9 +648,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    pdf_labels:
-      - "Main Bank"
-      - "Bank Details"
+    derived: source
+    derived_from: savings_account_no
 
   - key: dl_no
     excel_header: "DLNo"
@@ -627,6 +666,9 @@ fields:
     needs_digit: true
     pdf_labels:
       - "Driving Licence No:"
+      - "DL No"
+      - "Driving License No"
+      - "Licence No"
 
   - key: source_of_dl_kyc_id
     excel_header: "Source of DL Kyc ID"
@@ -640,9 +682,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    pdf_labels:
-      - "DRIVING LICENCE"
-      - "Driving Licence"
+    derived: source
+    derived_from: dl_no
 
   - key: aadhaar_no
     excel_header: "AadhaarNo"
@@ -657,6 +698,10 @@ fields:
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Aadhaar No"
+      - "Aadhaar Number"
+      - "UID No"
 
   - key: source_of_aadhaar_kyc_id
     excel_header: "Source of Aadhaar Kyc ID"
@@ -670,6 +715,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    derived: source
+    derived_from: aadhaar_no
 
   - key: pan
     excel_header: "PAN"
@@ -684,10 +731,14 @@ fields:
     critical: true
     match: normalised
     passthrough: false
+    value_pattern: "[A-Z]{3}[ABCFGHLJPT][A-Z][0-9]{4}[A-Z]"
+    value_pattern_any_label: true
     pdf_labels:
       - "PAN No."
       - "PAN Form 60"
       - "FORM NO. 60"
+      - "Permanent Account Number"
+      - "PAN Number"
 
   - key: source_of_pan_kyc_id
     excel_header: "Source of Pan Kyc ID"
@@ -701,9 +752,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    pdf_labels:
-      - "PAN Card Photocopy"
-      - "FORM NO. 60"
+    derived: source
+    derived_from: pan
 
   - key: passport
     excel_header: "Passport"
@@ -720,6 +770,7 @@ fields:
     needs_digit: true
     pdf_labels:
       - "Passport No"
+      - "Passport Number"
 
   - key: source_of_passport_kyc_id
     excel_header: "Source of Passport Kyc ID"
@@ -733,8 +784,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    pdf_labels:
-      - "Passport"
+    derived: source
+    derived_from: passport
 
   - key: voter_id
     excel_header: "VoterId"
@@ -749,6 +800,14 @@ fields:
     match: normalised
     passthrough: false
     needs_digit: true
+    value_pattern: "[A-Z]{3}[0-9]{7}"
+    value_pattern_any_label: true
+    pdf_labels:
+      - "Voter ID"
+      - "Voter ID No"
+      - "Voter Identity Card No"
+      - "EPIC No"
+      - "Elector Photo Identity Card No"
 
   - key: source_of_voterid_kyc_id
     excel_header: "Source of Voterid Kyc ID"
@@ -762,6 +821,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    derived: source
+    derived_from: voter_id
 
   - key: ration_card
     excel_header: "Ration Card"
@@ -776,6 +837,10 @@ fields:
     match: normalised
     passthrough: false
     needs_digit: true
+    pdf_labels:
+      - "Ration Card No"
+      - "Ration Card Number"
+      - "Family Card No"
 
   - key: source_of_ration_card_kyc_id
     excel_header: "Source of Ration card Kyc ID"
@@ -789,6 +854,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    derived: source
+    derived_from: ration_card
 
   - key: dob
     excel_header: "DOB-Dateofincoprotion"
@@ -796,8 +863,8 @@ fields:
     description: "Date of birth or date of incorporation for this person or entity."
     type: date
     charset: digits
-    validators: []
-    look_in: [application_form, form_continuation, id_card]
+    validators: [date]
+    look_in: [application_form, form_continuation, id_card, verification_report, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -805,6 +872,7 @@ fields:
     pdf_labels:
       - "Date of Birth"
       - "DOB (DD/MM/YY)"
+      - "DOB"
       - "Date of Birth"
 
   - key: remark
@@ -815,13 +883,11 @@ fields:
     charset: any
     validators: []
     look_in: []
-    cardinality: per_pack
+    cardinality: per_address
     critical: false
-    match: exact
-    passthrough: true
-    pdf_labels:
-      - "Remarks"
-      - "Remarks:-"
+    match: normalised
+    passthrough: false
+    derived: found_fields
 
   - key: verification_remark
     excel_header: "Verification remark/ verified with available documents "
@@ -847,7 +913,7 @@ fields:
     type: date
     charset: digits
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -868,8 +934,11 @@ fields:
     look_in: []
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    output: {not_found_text: "Not found"}
+    derived: document_code
+    derived_page_types: [sanction_letter]
 
   - key: application_form
     excel_header: "Application Form (Loan Facility Remark)"
@@ -883,10 +952,8 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    pdf_labels:
-      - "DEUTSCHE BANK GOLD CREDIT CARD"
-      - "Application Form"
-      - "Particulars of transaction"
+    derived: document_present
+    derived_page_types: [application_form, form_continuation]
 
   - key: dpn
     excel_header: "DPN (Loan Facility Remark)"
@@ -898,8 +965,10 @@ fields:
     look_in: []
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    derived: document_present
+    derived_page_types: [promissory_note]
 
   - key: agreement_of_loan
     excel_header: "Agreement of Loan "
@@ -911,8 +980,10 @@ fields:
     look_in: []
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    derived: document_present
+    derived_page_types: [loan_agreement]
 
   - key: nature_of_facility_docs
     excel_header: "Nature of Facility As per Docs"
@@ -921,7 +992,7 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -1035,7 +1106,7 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -1053,7 +1124,7 @@ fields:
     type: text
     charset: digits
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -1061,6 +1132,7 @@ fields:
     output: {not_found_text: "Not found"}
     derived: evidence_page
     derived_from: roi
+
 
   - key: page_count
     excel_header: "Page Count of Document"
@@ -1135,12 +1207,14 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, form_continuation, other]
+    look_in: [application_form, form_continuation, verification_report, other]
     cardinality: per_pack
     critical: false
     match: fuzzy
     passthrough: false
+    labels_in_order: true
     pdf_labels:
+      - "Nature of Business"
       - "You are"
       - "Self-employed Business"
       - "Company Type"

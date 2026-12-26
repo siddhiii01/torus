@@ -165,8 +165,11 @@ layout:
     # transcribe: read overlapping page pieces, match labels in code (best for
     # models that shrink images, such as Gemma 3). boxes: model draws boxes.
     mode: transcribe
-    tile_rows: 3
-    tile_cols: 2
+    # strips: full-width pieces cut at the gaps between text lines, so no label
+    # is separated from its answer. grid: tile_rows x tile_cols (3 x 2 was used).
+    cut: strips
+    tile_rows: 4
+    tile_cols: 1
     tile_overlap: 0.2
   # Comb / character boxes (P4.3): detect equal-pitch grids, inpaint rulings
   # without cutting crossing strokes, split into per-character cells.

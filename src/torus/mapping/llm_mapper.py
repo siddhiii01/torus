@@ -23,11 +23,11 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from difflib import SequenceMatcher
 
-from torus.config.schemas import FieldSpec, TemplateConfig
+from torus.config.schemas import Cardinality, FieldSpec, TemplateConfig
 from torus.core.errors import MappingError
 from torus.core.models import Evidence, FieldValue
 from torus.core.protocols import Row
-from torus.core.types import FieldStatus
+from torus.core.types import FieldStatus, FieldType
 from torus.logging import get_logger
 from torus.mapping.answers import (
     NOT_APPLICABLE,
@@ -43,6 +43,7 @@ from torus.mapping.rows import (
     FieldObservation,
     PlannedRow,
     RowPlan,
+    names_place,
 )
 
 log = get_logger(__name__)
@@ -60,6 +61,7 @@ REASON_COMPOSED = "llm_composed"
 REASON_UNASSIGNED = "unassigned_candidates"
 REASON_LLM_DISABLED = "llm_disabled"
 REASON_NO_USABLE = "no_usable_answer"
+REASON_FURTHER_VALUE = "further_value_of"
 
 _STATUS_RANK = {
     FieldStatus.CONFIRMED: 3,
@@ -67,7 +69,12 @@ _STATUS_RANK = {
     FieldStatus.NEEDS_REVIEW: 1,
     FieldStatus.NOT_FOUND: 0,
 }
-MULTIPLE_VALUES_SEPARATOR = " | "
+# Without its digits (or its @) this is no such value at all, however it was read.
+_SHAPED_TYPES = frozenset({FieldType.PHONE_IN, FieldType.DATE, FieldType.EMAIL})
+_DIGIT_TYPES = frozenset({FieldType.PHONE_IN, FieldType.DATE, FieldType.PIN})
+_NO_HEADING = (None, "", "unknown")
+_DIFFERENT_VALUE = 0.8  # more alike than this: one value, read differently
+_MIN_READINGS_TO_COMPARE = 3
 _TOKEN = re.compile(r"\w+")
 
 _SYSTEM_PROMPT = (
@@ -196,10 +203,14 @@ class LlmFieldMapper:
                 chosen[spec.key], notes[spec.key] = _prefer(
                     spec, template, found, filler, own_block=own_block
                 )
+        read = row.values
         row = row.model_copy(update={"values": {**row.values, **chosen}})
         for spec in template.scored_fields():
             candidates = row.values.get(spec.key, [])
-            conflict = _conflict_value(spec.key, candidates)
+            found_all = read.get(spec.key, [])
+            conflict = _conflict_value(
+                spec, candidates, _support(spec, template, found_all, filler)
+            )
             if conflict is not None:
                 direct[spec.key] = conflict
                 continue
@@ -232,6 +243,11 @@ class LlmFieldMapper:
                         "reason": f"{value.reason}; {note}" if value.reason else note
                     }
                 )
+        for spec in fields:
+            if spec.overflow_into:
+                _place_further_values(spec, template, read, result, filler, own_block)
+        for spec in fields:
+            result[spec.key] = _in_client_words(spec, result[spec.key])
         return result
 
     def _ask(
@@ -283,20 +299,14 @@ def _prefer(
 ) -> tuple[list[FieldObservation], str]:
     """The main observations, and a note naming every value left out of the cell."""
 
-    def usable(item: FieldObservation) -> bool:
-        return not (
-            item.doubtful_page
-            or is_unticked_choice(item.text)
-            or (item.page_index, _words(item.text)) in filler
-        )
-
     def secondary(item: FieldObservation) -> bool:
-        if own_block:
-            return False
-        section = _words(item.section_id or "")
-        return any(_words(word) in section for word in template.secondary_sections)
+        return not own_block and _is_secondary(item, template)
 
-    answers = [item for item in found if usable(item)]
+    answers = [
+        item
+        for item in found
+        if not item.doubtful_page and _is_answer(item, template, filler)
+    ]
     if not answers:
         return [], "NOT USED: " + _listing(found)
     kept = [item for item in answers if not secondary(item)]
@@ -308,13 +318,33 @@ def _prefer(
     # "NA" in one place does not compete with a real answer in another.
     kept = [item for item in kept if _words(item.text) not in NOT_APPLICABLE] or kept
     # Quality before quantity: junk read twice must not beat one sound answer.
-    kept = [item for item in kept if fits_field(spec, item.text)] or kept
+    fitting = [item for item in kept if fits_field(spec, item.text)]
+    if not fitting and spec.type in _SHAPED_TYPES:
+        return [], "NOT USED: " + _listing(found)
+    kept = fitting or kept
     kept = [
         item
         for item in kept
         if item.validator_results and all(r.passed for r in item.validator_results)
     ] or kept
-    if spec.labels_in_order and spec.synonyms:
+    # A page type the column expects beats a stray label anywhere else.
+    kept = [
+        item
+        for item in kept
+        if item.page_type is None or item.page_type in spec.look_in
+    ] or kept
+    # "Residence #" says whose number it is; a bare "Tel. No." without a heading
+    # may belong to any address on the page.
+    if spec.cardinality is Cardinality.PER_ADDRESS and not own_block:
+        named = [i for i in kept if names_place(i, template.main_address_words)]
+        if named:
+            kept = [i for i in kept if i in named or i.section_id not in _NO_HEADING]
+    # Many readings of one name are compared as a whole (see _conflict_value).
+    compare = (
+        spec.type is FieldType.NAME
+        and len({_compact(item.text) for item in kept}) >= _MIN_READINGS_TO_COMPARE
+    )
+    if spec.labels_in_order and spec.synonyms and not compare:
         ranks = [_label_rank(item.pdf_label or "", spec.synonyms) for item in kept]
         kept = [
             item for item, rank in zip(kept, ranks, strict=True) if rank == min(ranks)
@@ -328,6 +358,101 @@ def _prefer(
     if others:
         note = "; ".join(filter(None, [note, "ALSO ON PAGE: " + _listing(others)]))
     return kept, note
+
+
+def _compact(text: str) -> str:
+    return _words(text).replace(" ", "")
+
+
+def _is_answer(
+    item: FieldObservation, template: TemplateConfig, filler: set[tuple[int, str]]
+) -> bool:
+    return not (
+        is_unticked_choice(item.text)
+        or _words(item.text) in {_words(text) for text in template.never_answers}
+        or (item.page_index, _words(item.text)) in filler
+    )
+
+
+def _is_secondary(item: FieldObservation, template: TemplateConfig) -> bool:
+    """About another person or place, by its section heading or its own label."""
+    label = set(_words(item.pdf_label or "").split())
+    if label & {_words(word) for word in template.main_address_words}:
+        return False
+    section = _words(item.section_id or "")
+    return any(
+        _words(word) in section for word in template.secondary_sections
+    ) or names_place(item, template.address_row_sections)
+
+
+def _support(
+    spec: FieldSpec,
+    template: TemplateConfig,
+    found: Sequence[FieldObservation],
+    filler: set[tuple[int, str]],
+) -> list[str]:
+    """Every reading that can speak for a value, even one that cannot be it."""
+    return [
+        _compact(item.text)
+        for item in found
+        if _is_answer(item, template, filler) and fits_field(spec, item.text)
+    ]
+
+
+def _place_further_values(
+    spec: FieldSpec,
+    template: TemplateConfig,
+    read: Mapping[str, Sequence[FieldObservation]],
+    result: Row,
+    filler: set[tuple[int, str]],
+    own_block: bool,
+) -> None:
+    """A second valid, clearly different value goes to the next free column."""
+    first = result[spec.key].value
+    if not first:
+        return
+    seen = [_compact(first)]
+    free = [key for key in spec.overflow_into if not result[key].value]
+    for item in read.get(spec.key, []):
+        value = _compact(item.text)
+        if (
+            not free
+            or item.doubtful_page
+            or (not own_block and _is_secondary(item, template))
+            or not _is_answer(item, template, filler)
+            or not item.validator_results
+            or not all(check.passed for check in item.validator_results)
+            or any(
+                SequenceMatcher(None, value, other).ratio() >= _DIFFERENT_VALUE
+                for other in seen
+            )
+        ):
+            continue
+        seen.append(value)
+        key = free.pop(0)
+        result[key] = FieldValue(
+            column_key=key,
+            value=item.text,
+            status=FieldStatus.NEEDS_REVIEW,
+            confidence=item.confidence,
+            evidence=[_evidence(item)],
+            validator_results=item.validator_results,
+            reason=f"{REASON_FURTHER_VALUE}:{spec.key}",
+        )
+
+
+def _in_client_words(spec: FieldSpec, value: FieldValue) -> FieldValue:
+    """Write a value the way the client does; the note keeps what was read."""
+    written = spec.output.value_map.get(_words(value.value or ""))
+    if written is None or written == value.value:
+        return value
+    note = f"READ AS: {value.value}"
+    return value.model_copy(
+        update={
+            "value": written,
+            "reason": f"{value.reason}; {note}" if value.reason else note,
+        }
+    )
 
 
 def _listing(items: Sequence[FieldObservation]) -> str:
@@ -347,16 +472,12 @@ def _most_read(items: Sequence[FieldObservation]) -> tuple[str, int] | None:
     Spaces and punctuation do not make two answers different, but the text
     returned is always one that was read, never an edited one.
     """
-    counts = Counter(_words(item.text).replace(" ", "") for item in items)
+    counts = Counter(_compact(item.text) for item in items)
     ranked = counts.most_common(2)
     runner_up = ranked[1][1] if len(ranked) > 1 else 1
     if not ranked or ranked[0][1] <= runner_up:
         return None
-    texts = Counter(
-        item.text
-        for item in items
-        if _words(item.text).replace(" ", "") == ranked[0][0]
-    )
+    texts = Counter(item.text for item in items if _compact(item.text) == ranked[0][0])
     return texts.most_common(1)[0][0], ranked[0][1]
 
 
@@ -369,8 +490,13 @@ def _label_rank(label: str, ordered: Sequence[str]) -> int:
 
 
 def _conflict_value(
-    key: str, candidates: Sequence[FieldObservation]
+    spec: FieldSpec, candidates: Sequence[FieldObservation], support: Sequence[str]
 ) -> FieldValue | None:
+    """One value for the cell when readings differ; always for a person to check.
+
+    It is the reading most like all the others. Nothing is merged or corrected:
+    the value is always one that was read, and the note lists every alternative.
+    """
     distinct: dict[str, FieldObservation] = {}
     # A value that failed its check is not a real alternative to one that passed.
     valid = [c for c in candidates if all(r.passed for r in c.validator_results)]
@@ -384,16 +510,22 @@ def _conflict_value(
         f"{item.pdf_label or ''}: {item.text}"
         for item in alternatives
     )
-    confidence = min(item.confidence for item in alternatives)
-    evidence = [_evidence(item) for item in alternatives]
+
+    def likeness(item: FieldObservation) -> tuple[float, int]:
+        own = _compact(item.text)
+        total = sum(SequenceMatcher(None, own, other).ratio() for other in support)
+        digits = sum(ch.isdigit() for ch in own)
+        # Of two equally supported dates or numbers, the more complete one.
+        return (round(total, 6), digits if spec.type in _DIGIT_TYPES else 0)
+
+    best = max(alternatives, key=likeness)  # the first one read, on a tie
     return FieldValue(
-        column_key=key,
-        # Every value found, for a person to choose from; never picked here.
-        value=MULTIPLE_VALUES_SEPARATOR.join(item.text for item in alternatives),
+        column_key=spec.key,
+        value=best.text,
         status=FieldStatus.NEEDS_REVIEW,
-        confidence=confidence,
-        evidence=evidence,
-        validator_results=[r for item in alternatives for r in item.validator_results],
+        confidence=min(item.confidence for item in alternatives),
+        evidence=[_evidence(best)],
+        validator_results=best.validator_results,
         reason=f"CONFLICT: {details}",
     )
 

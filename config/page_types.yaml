@@ -110,6 +110,50 @@ page_types:
       - Proposed, recommended, accorded, conditions, competent authority
       - File number or reference number near the header
 
+  - id: sanction_letter
+    description: >
+      Loan sanction ticket, sanction letter, sanction advice or arrangement
+      letter: states the facility granted to the borrower with its limit, rate of
+      interest, date, security and repayment terms. Unlike an internal approval
+      memo it records the granted loan itself, often with borrower acceptance.
+    examples:
+      - Sanction ticket with facility, limit, margin and rate of interest
+      - Letter telling the borrower that a loan is sanctioned and on what terms
+    visual_cues:
+      - Table or numbered list of loan terms with typed or handwritten figures
+      - Bank letterhead, date and branch signature
+    text_cues:
+      - Sanction ticket, sanction letter, sanction advice, arrangement letter
+      - Nature of facility, limit sanctioned, rate of interest, repayment
+
+  - id: promissory_note
+    description: >
+      Demand promissory note: a short signed promise by the borrower to pay an
+      amount with interest on demand, usually with a revenue stamp.
+    examples:
+      - Single-page demand promissory note with amount, rate, place and date
+    visual_cues:
+      - Short legal text with a few hand-filled blanks
+      - Revenue stamp crossed by a signature
+    text_cues:
+      - Demand promissory note, D.P. note, on demand, promise to pay
+      - Value received, interest at the rate of, per annum
+
+  - id: loan_agreement
+    description: >
+      Loan, hypothecation or guarantee agreement between lender and borrower or
+      guarantor: legal clauses with names, address, amount or rate filled in, a
+      schedule and signatures. Not a promissory note and not printed marketing terms.
+    examples:
+      - Agreement of loan or hypothecation with hand-filled blanks
+      - Agreement of guarantee naming the guarantors
+    visual_cues:
+      - Dense numbered clauses with hand-filled gaps and signatures
+      - Stamp paper or franking on the first page
+    text_cues:
+      - Agreement, hypothecation, guarantee, hereinafter, witnesseth, schedule
+      - In witness whereof, borrower, guarantor, the bank
+
   - id: checklist
     description: >
       Document or process checklist: enumerated items with tick boxes or
@@ -221,6 +265,9 @@ pack_split:
     - bank_statement
     - verification_report
     - approval_memo
+    - sanction_letter
+    - promissory_note
+    - loan_agreement
     - checklist
     - brochure_terms
     - photo_signature
@@ -264,6 +311,9 @@ multi_person:
     - checklist
     - brochure_terms
     - approval_memo
+    - sanction_letter
+    - promissory_note
+    - loan_agreement
     - invoice
     - blank
     - other

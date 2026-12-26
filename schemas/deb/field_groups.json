@@ -180,22 +180,37 @@
     {
       "key": "page_no_of_roi",
       "match": "exact"
+    },
+    {
+      "key": "bank_lan",
+      "match": "exact"
+    },
+    {
+      "key": "remark",
+      "match": "exact"
+    },
+    {
+      "key": "sanction_ticket",
+      "match": "exact"
+    },
+    {
+      "key": "dpn",
+      "match": "exact"
+    },
+    {
+      "key": "agreement_of_loan",
+      "match": "exact"
     }
   ],
   "passthrough": [
     "customer_type",
     "constitution",
-    "bank_lan",
     "system_lan",
     "trust_name",
     "existing_lan_no",
     "id",
     "tcmbr_code",
-    "remark",
     "verification_remark",
-    "sanction_ticket",
-    "dpn",
-    "agreement_of_loan",
     "nature_of_facility_system",
     "checker_remark",
     "checking_date",

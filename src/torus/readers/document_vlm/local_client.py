@@ -169,10 +169,15 @@ class LocalDocumentVlmClient:
         image: Image.Image | None,
         schema: dict[str, Any],
         timeout_s: float | None = None,
+        more_images: Sequence[Image.Image] = (),
     ) -> VlmCompletion:
         """Request a JSON-schema-constrained reply from a local chat endpoint."""
         return self.complete(
-            messages, image=image, format_schema=schema, timeout_s=timeout_s
+            messages,
+            image=image,
+            format_schema=schema,
+            timeout_s=timeout_s,
+            more_images=more_images,
         )
 
     def complete(
@@ -182,22 +187,25 @@ class LocalDocumentVlmClient:
         image: Image.Image | None = None,
         format_schema: dict[str, Any] | None = None,
         timeout_s: float | None = None,
+        more_images: Sequence[Image.Image] = (),
     ) -> VlmCompletion:
+        """One chat reply; ``more_images`` follow ``image`` in the same request."""
         if not self._model:
             raise ReaderError("document VLM model id is unset")
         request_timeout_s = self._timeout_s if timeout_s is None else timeout_s
         if not math.isfinite(request_timeout_s) or request_timeout_s <= 0:
             raise ValueError("request timeout must be a positive finite number")
+        images = [] if image is None else [image, *more_images]
         if self._is_ollama_path():
             payload = self._ollama_payload(
                 messages,
-                image=image,
+                images=images,
                 format_schema=format_schema,
             )
         else:
             payload = self._openai_payload(
                 messages,
-                image=image,
+                images=images,
                 format_schema=format_schema,
             )
 
@@ -414,15 +422,14 @@ class LocalDocumentVlmClient:
         self,
         messages: Sequence[dict[str, Any]],
         *,
-        image: Image.Image | None,
+        images: Sequence[Image.Image],
         format_schema: dict[str, Any] | None,
     ) -> dict[str, object]:
         msgs: list[dict[str, object]] = [dict(m) for m in messages]
-        if image is not None:
-            b64 = image_to_jpeg_b64(image)
+        if images:
             for msg in reversed(msgs):
                 if msg.get("role") == "user":
-                    msg["images"] = [b64]
+                    msg["images"] = [image_to_jpeg_b64(image) for image in images]
                     break
         payload: dict[str, object] = {
             "model": self._model,
@@ -446,24 +453,23 @@ class LocalDocumentVlmClient:
         self,
         messages: Sequence[dict[str, Any]],
         *,
-        image: Image.Image | None,
+        images: Sequence[Image.Image],
         format_schema: dict[str, Any] | None,
     ) -> dict[str, object]:
         openai_msgs: list[dict[str, object]] = []
         for msg in messages:
             role = str(msg.get("role", "user"))
             content = msg.get("content", "")
-            if image is not None and role == "user" and msg is messages[-1]:
-                b64 = image_to_jpeg_b64(image)
+            if images and role == "user" and msg is messages[-1]:
                 openai_msgs.append(
                     {
                         "role": role,
                         "content": [
                             {"type": "text", "text": str(content)},
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
-                            },
+                            *(
+                                {"type": "image_url", "image_url": {"url": url}}
+                                for url in map(_data_url, images)
+                            ),
                         ],
                     }
                 )
@@ -489,6 +495,10 @@ class LocalDocumentVlmClient:
                 },
             }
         return payload
+
+
+def _data_url(image: Image.Image) -> str:
+    return f"data:image/jpeg;base64,{image_to_jpeg_b64(image)}"
 
 
 def image_to_jpeg_b64(image: Image.Image) -> str:

@@ -26,7 +26,7 @@ def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
     template = load_config().template("deb_v1")
 
-    def fake_run(args: argparse.Namespace, log_path: Path) -> int:
+    def fake_run(args: argparse.Namespace, log_path: Path, **_: object) -> int:
         seen.append(args.source.name)
         cli._shared_template(template, args.out.parent)
         args.out.write_text(f"run {len(seen)}")
@@ -83,7 +83,7 @@ def test_one_crashing_file_does_not_stop_the_others(
 ) -> None:
     working = cli._run_pipeline
 
-    def crash_on_a(args: argparse.Namespace, log_path: Path) -> int:
+    def crash_on_a(args: argparse.Namespace, log_path: Path, **_: object) -> int:
         if args.source.name == "a.pdf":
             raise IndexError("boom")
         return working(args, log_path)

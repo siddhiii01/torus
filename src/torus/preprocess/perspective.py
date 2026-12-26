@@ -18,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from torus.config.schemas import PerspectiveConfig
 from torus.core.models import Page
 
+_SAME_PAPER = 0.9
+
 
 class PerspectiveResult(BaseModel):
     """Outcome of document-quad detection / optional warp."""
@@ -84,12 +86,34 @@ def detect_perspective(
             reason="already_frontal",
             source_quad=_as_tuple_quad(quad),
         )
+    if _paper_continues_outside(rgb, quad):
+        return PerspectiveResult(
+            applied=False,
+            quad_area_ratio=float(area_ratio),
+            reason="paper_outside",
+            source_quad=_as_tuple_quad(quad),
+        )
     return PerspectiveResult(
         applied=False,
         quad_area_ratio=float(area_ratio),
         reason="detected",
         source_quad=_as_tuple_quad(quad),
     )
+
+
+def _paper_continues_outside(rgb: NDArray[np.uint8], quad: NDArray[np.float32]) -> bool:
+    """The frame is something printed on the page, such as a table border.
+
+    Around a photographed sheet there is a table or a floor. Paper as bright as
+    the inside means a scan, and warping to the frame would cut the page off.
+    """
+    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    inside = np.zeros(grey.shape, np.uint8)
+    cv2.fillConvexPoly(inside, np.asarray(quad, np.int32).reshape(-1, 1, 2), 1)
+    if inside.all() or not inside.any():
+        return False
+    outer = float(np.median(grey[inside == 0]))
+    return outer >= _SAME_PAPER * float(np.median(grey[inside == 1]))
 
 
 def warp_perspective(

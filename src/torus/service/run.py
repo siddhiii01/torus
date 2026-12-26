@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -74,15 +75,8 @@ from torus.layout.word_matching import (
     words_within_box,
 )
 from torus.logging import get_logger
-from torus.mapping.derived import fill_derived
 from torus.mapping.llm_client import JsonLlmClient, build_default_llm_client
-from torus.mapping.llm_mapper import LlmFieldMapper
-from torus.mapping.rows import (
-    FieldObservation,
-    PageOwner,
-    group_address_blocks,
-    plan_rows,
-)
+from torus.mapping.rows import FieldObservation, PageOwner
 from torus.output.label_matches import (
     LabelMatchRecord,
     OcrBoxRecord,
@@ -90,6 +84,7 @@ from torus.output.label_matches import (
     write_label_matches,
 )
 from torus.output.live import LiveSheet
+from torus.output.page_images import PageImages
 from torus.preprocess import (
     apply_blank_detect,
     apply_orientation,
@@ -103,6 +98,7 @@ from torus.readers.classic.common import OcrWord, build_reading
 from torus.readers.runner import ReaderRunner
 from torus.readers.timeout import run_with_timeout
 from torus.service.diagnostics import StageFunnel
+from torus.service.readings import SavedPage, SavedReadings, build_result
 from torus.validate.registry import run_validators
 
 log = get_logger(__name__)
@@ -278,6 +274,7 @@ class RunnerReaders:
         config_hash: str,
         on_batch: Callable[[FieldLocalizationBatch], None] | None = None,
         progress: Callable[[str], None] | None = None,
+        on_image: Callable[[str, BBox, Any], None] | None = None,
     ) -> FieldLocalizationBatch | None:
         """Ask an optional local VLM to propose boxes from the page itself."""
         reader = self._runner.registry.get(name)
@@ -299,8 +296,10 @@ class RunnerReaders:
             else getattr(reader, "localization_timeout_s", self._runner.timeout_s)
         )
         if transcribe is not None and vision is not None:
+            # A failed piece is read again as two halves: up to three requests.
             timeout_s = (
-                vision.tile_rows
+                3
+                * vision.tile_rows
                 * vision.tile_cols
                 * getattr(reader, "localization_timeout_s", self._runner.timeout_s)
             )
@@ -316,6 +315,8 @@ class RunnerReaders:
             if progress is not None:
                 extra["progress"] = progress
             if transcribe is not None:
+                if on_image is not None:
+                    extra["on_image"] = on_image
 
                 def request() -> object:
                     return transcribe(
@@ -378,6 +379,10 @@ class RunContext:
     live: LiveSheet | None = None
     # One debug log per input name, replaced each run; a batch service must not.
     overwrite_debug: bool = False
+    # Receives everything read in a file, to save beside its workbook.
+    on_readings: Callable[[SavedReadings], None] | None = None
+    # Saves the images sent to the model, only when asked for.
+    images: PageImages | None = None
 
 
 @dataclass(frozen=True)
@@ -447,14 +452,18 @@ def _fields_for_search(
     """Return scored fields routed to a page, or all fields for OCR diagnostics."""
     if include_all:
         return [
-            field for field in template.scored_fields() if field.duplicate_of is None
+            field
+            for field in template.scored_fields()
+            if field.duplicate_of is None and field.derived is None
         ]
     if page_type is None:
         return []
     return [
         field
         for field in template.scored_fields()
-        if field.duplicate_of is None and page_type in field.look_in
+        if field.duplicate_of is None
+        and field.derived is None
+        and page_type in field.look_in
     ]
 
 
@@ -591,6 +600,7 @@ def _observe_page(
     progress: Callable[[str], None] | None = None,
     diagnostic: Callable[[str, object], None] | None = None,
     ocr_only: bool = False,
+    saved_pages: dict[int, SavedPage] | None = None,
 ) -> list[FieldObservation]:
     """Locate, read, vote, validate and grade every column present on a page."""
     cfg = ctx.config.pipeline
@@ -687,7 +697,7 @@ def _observe_page(
         record_page()
         record_unmatched_fields()
         return []
-    doubtful_page = False
+    doubtful_page = page.page_type in ctx.template.review_only_page_types
     if (
         not ocr_only
         and page.page_type == ctx.config.page_types.multi_person.blank_page_type
@@ -708,7 +718,7 @@ def _observe_page(
         fields = [
             field
             for field in ctx.template.scored_fields()
-            if field.duplicate_of is None and field.look_in
+            if field.duplicate_of is None and field.derived is None and field.look_in
         ]
         fallback_scan = bool(fields)
         record_considered_fields()
@@ -1072,6 +1082,9 @@ def _observe_page(
             try:
                 assert localizer is not None
                 live = ctx.live
+                image_hook: dict[str, Any] = {}
+                if ctx.images is not None:
+                    image_hook["on_image"] = partial(ctx.images.sent, page.index)
                 batch = (
                     (
                         page_localize(
@@ -1084,6 +1097,7 @@ def _observe_page(
                                 p, found.fields
                             ),
                             progress=progress,
+                            **image_hook,
                         )
                         if live is not None
                         else page_localize(
@@ -1092,6 +1106,7 @@ def _observe_page(
                             fields,
                             page_index=page.index,
                             config_hash=ctx.config.config_hash,
+                            **image_hook,
                         )
                     )
                     if callable(page_localize)
@@ -1112,6 +1127,13 @@ def _observe_page(
             except ReaderError as exc:
                 # Keep whatever label anchoring already found: a failed page
                 # request must not erase every other route to a value.
+                if saved_pages is not None:
+                    saved_pages[page.index] = SavedPage(
+                        index=page.index,
+                        page_type=page.page_type,
+                        doubtful=doubtful_page,
+                        unread=True,
+                    )
                 report(
                     f"field_localization reader={reader_name} "
                     f"error_type={type(exc).__name__}"
@@ -1134,6 +1156,16 @@ def _observe_page(
                     for field in fields:
                         report_localization_review(field.key, "no_localization_result")
                 else:
+                    if ctx.images is not None:
+                        ctx.images.values(page.index, page.image, batch)
+                    if saved_pages is not None:
+                        saved_pages[page.index] = SavedPage(
+                            index=page.index,
+                            page_type=page.page_type,
+                            doubtful=doubtful_page,
+                            unread=bool(batch.rejection_counts.get("request_failed")),
+                            texts=batch.texts,
+                        )
                     for localization in batch.fields:
                         gemma_box_counts[localization.field_key] += 1
                     gemma_rejection_counts.update(batch.rejection_counts)
@@ -1756,6 +1788,7 @@ def _observe_page(
                 status=field_status,
                 anchored=True,
                 doubtful_page=doubtful_page,
+                page_type=page.page_type,
                 validator_results=validators,
                 localization_method=(
                     hit.localization_method if hit.localization is not None else None
@@ -2216,9 +2249,12 @@ def process_file(
     reasons: dict[tuple[str, str], str] = {}
     observations: list[FieldObservation] = []
     failed_pages: list[int] = []
+    saved_pages: dict[int, SavedPage] = {}
     total = len(document.pages)
     for n, page in enumerate(document.pages, start=1):
         page_started = time.perf_counter()
+        if ctx.images is not None:
+            ctx.images.page(page.index, page.page_type, page.image)
         try:
             observations.extend(
                 _observe_page(
@@ -2231,11 +2267,15 @@ def process_file(
                     progress=lambda message: say(f"{path.name}: {message}"),
                     diagnostic=checkpoint if debug_path is not None else None,
                     ocr_only=ocr_only,
+                    saved_pages=saved_pages,
                 )
             )
         except Exception as exc:  # noqa: BLE001
             # One bad page must not lose the values of all the others.
             failed_pages.append(n)
+            saved_pages[page.index] = SavedPage(
+                index=page.index, page_type=page.page_type, unread=True
+            )
             log.warning("run_page_failed", stage="run", error=type(exc).__name__)
             say(
                 f"{path.name}: page {n}/{total} FAILED ({type(exc).__name__}); "
@@ -2309,16 +2349,24 @@ def process_file(
             config_hash=cfg.config_hash,
         )
     say(f"{path.name}: STEP 6/7 MAP: placing values into Excel columns")
-    observations = group_address_blocks(owners, observations, ctx.template)
-    plan = plan_rows(owners, observations, ctx.template)
-    rows = LlmFieldMapper(ctx.llm_client).map_plan(plan, ctx.template)
-    rows = fill_derived(
-        rows,
-        ctx.template,
+    saved = SavedReadings(
+        file_stem=path.stem,
+        document_id=document.id,
+        template_id=ctx.template.id,
         # A page limit means the file was not read whole: its length is unknown.
         page_count=len(document.pages) if limit is None else None,
+        owners=owners,
+        pages=[
+            saved_pages.get(p.index, SavedPage(index=p.index, page_type=p.page_type))
+            for p in document.pages
+        ],
     )
-    rows = [_attach_reasons(r, reasons) for r in rows]
+    if ctx.on_readings is not None and any(page.texts for page in saved.pages):
+        ctx.on_readings(saved)
+    built = build_result(
+        saved, observations, ctx.template, ctx.llm_client, config_hash=cfg.config_hash
+    )
+    rows = [_attach_reasons(r, reasons) for r in built.rows]
     statuses = Counter(fv.status.value for row in rows for fv in row.values())
     say(
         f"{path.name}: {len(rows)} row(s): "
@@ -2356,13 +2404,12 @@ def process_file(
         stage="run",
         status="ok",
     )
-    return ExtractionResult(
-        document_id=document.id,
-        template_id=ctx.template.id,
-        rows=rows,
-        timings_ms={"total": (time.perf_counter() - started) * 1000.0},
-        model_versions=versions,
-        config_hash=cfg.config_hash,
+    return built.model_copy(
+        update={
+            "rows": rows,
+            "timings_ms": {"total": (time.perf_counter() - started) * 1000.0},
+            "model_versions": versions,
+        }
     )
 
 

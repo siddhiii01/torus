@@ -23,7 +23,14 @@ from pydantic import ValidationError
 
 from torus.config.schemas import FieldSpec
 from torus.core.errors import ReaderError
-from torus.core.models import TRANSCRIPTION_METHOD, BBox, FieldLocalization
+from torus.core.models import (
+    TRANSCRIPTION_METHOD,
+    BBox,
+    FieldLocalization,
+    TranscribedText,
+    UnmatchedText,
+)
+from torus.core.types import FieldType
 
 LABEL_SIMILARITY_MIN = 0.88
 _MAX_ITEMS = 60
@@ -32,6 +39,9 @@ _EMPTY = frozenset({"", "null", "ddmmyyyy", "ddmmyy"})
 _BRACKETS = re.compile(r"\([^)]*\)")
 _NOT_WORD = re.compile(r"[\W_]+")
 _DIGITS = re.compile(r"\d+")
+_NO_SECTION = frozenset({"", "null", "none", "unknown", "empty"})
+_WORD = re.compile(r"[^\W\d_]{3,}")
+_PIN_IN_TEXT = re.compile(r"(?<!\d)[1-9]\d{2} ?\d{3}(?!\d)")
 
 TRANSCRIPTION_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -91,7 +101,54 @@ def crop_tile(page: Image.Image, box: BBox) -> Image.Image:
     )
 
 
-def build_transcription_messages() -> list[dict[str, str]]:
+_CUT_MIN = 4  # shorter answers may be complete by chance
+
+
+def split_box(
+    box: BBox, page_size: tuple[int, int], *, rows_only: bool = False
+) -> list[BBox]:
+    """Two overlapping halves of a piece, cut across its longer side."""
+    parts = _spans(2, 0.2)
+    width, height = box.x1 - box.x0, box.y1 - box.y0
+    if not rows_only and width * page_size[0] > height * page_size[1]:
+        return [
+            BBox(x0=box.x0 + a * width, y0=box.y0, x1=box.x0 + b * width, y1=box.y1)
+            for a, b in parts
+        ]
+    return [
+        BBox(x0=box.x0, y0=box.y0 + a * height, x1=box.x1, y1=box.y0 + b * height)
+        for a, b in parts
+    ]
+
+
+def side_boxes(strip: BBox) -> list[BBox]:
+    """Left and right part of a strip; the overlap keeps middle answers whole."""
+    width = strip.x1 - strip.x0
+    return [
+        BBox(x0=strip.x0 + a * width, y0=strip.y0, x1=strip.x0 + b * width, y1=strip.y1)
+        for a, b in _spans(2, 0.2)
+    ]
+
+
+def pad_square(image: Image.Image) -> Image.Image:
+    """White margin up to a square: models squeeze any other shape."""
+    side = max(image.size)
+    if image.width == image.height:
+        return image
+    canvas = Image.new("RGB", (side, side), "white")
+    canvas.paste(image, ((side - image.width) // 2, (side - image.height) // 2))
+    return canvas
+
+
+_CLOSE_UP_NOTE = (
+    " There are three images of the same part: first the whole width, then "
+    "close-ups of its left and right side, which overlap. Take labels and section "
+    "headings from the first image, check every character in the close-ups, and "
+    "list each answer once."
+)
+
+
+def build_transcription_messages(*, close_ups: bool = False) -> list[dict[str, str]]:
     return [
         {
             "role": "system",
@@ -107,10 +164,17 @@ def build_transcription_messages() -> list[dict[str, str]]:
                 "boxes, return the text printed beside the ticked box, without the "
                 "tick mark. Never expand, shorten, correct, translate or reformat: "
                 "if the page says M return M, not Male; keep dates, spelling and "
-                "punctuation as written. If NA is written, return it as written. Use "
+                "punctuation as written. Copy an e-mail address character by "
+                "character: write a dot, hyphen or underscore only where one is "
+                "visibly written, and a space where there is only a gap; never "
+                "complete it from a name or a usual pattern. If NA is written, return "
+                "it as written. Use "
                 "null only when nothing is written. Copy only what is visible; never "
                 "guess, complete or invent. Skip rows cut off by "
-                "the image edge. Return JSON only."
+                "the image edge. Also return, with an empty label, the printed "
+                "heading of an identity card, an identity number printed without a "
+                "label, and any handwritten number or note that has no printed "
+                "label. Return JSON only." + (_CLOSE_UP_NOTE if close_ups else "")
             ),
         },
         {
@@ -124,7 +188,10 @@ def build_transcription_messages() -> list[dict[str, str]]:
 
 
 def parse_transcription(text: str) -> list[TranscribedItem]:
-    """Validate the reply; rows without an answer are dropped."""
+    """Validate the reply; rows without an answer are dropped.
+
+    An empty label is kept: the text has nothing printed beside it.
+    """
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -140,7 +207,7 @@ def parse_transcription(text: str) -> list[TranscribedItem]:
         if not isinstance(label, str) or not isinstance(value, str):
             continue
         # The answer itself is never edited: Excel shows what the model read.
-        if label.strip() and _compact(value) not in _EMPTY:
+        if _compact(value) not in _EMPTY:
             found.append(
                 TranscribedItem(
                     section=section if isinstance(section, str) else "",
@@ -165,12 +232,147 @@ def fields_for_label(label: str, fields: Sequence[FieldSpec]) -> list[FieldSpec]
             field,
         )
         for field in fields
-        if not field.passthrough and field.duplicate_of is None
+        if _is_read(field)
     ]
     best = max((score for score, _ in scored), default=0.0)
     if best < LABEL_SIMILARITY_MIN:
         return []
     return [field for score, field in scored if score == best]
+
+
+def _is_read(field: FieldSpec) -> bool:
+    return (
+        not field.passthrough and field.duplicate_of is None and field.derived is None
+    )
+
+
+def fields_for_item(
+    label: str, value: str, fields: Sequence[FieldSpec]
+) -> list[FieldSpec]:
+    """Fields for this answer: by printed label, else by an unmistakable shape."""
+    by_label = fields_for_label(label, fields)
+    if by_label:
+        return [f for f in by_label if _pin_or_text(f, value) is not None]
+    shape = re.sub(r"[\s.\-]", "", value).upper()
+    return [
+        field
+        for field in fields
+        if _is_read(field)
+        and field.value_pattern is not None
+        and (field.value_pattern_any_label or not _normalise(label))
+        and re.fullmatch(field.value_pattern, shape)
+    ]
+
+
+def _pin_or_text(field: FieldSpec, value: str) -> str | None:
+    """A PIN column takes the PIN out of a whole address, or nothing from it.
+
+    An email address has no spaces, however widely it was written.
+    """
+    if field.type is FieldType.EMAIL and "@" in value:
+        return "".join(value.split())
+    if field.type is not FieldType.PIN or not _WORD.search(value):
+        return value
+    pins = set(_PIN_IN_TEXT.findall(value))
+    return pins.pop() if len(pins) == 1 else None
+
+
+def carry_sections(texts: Sequence[TranscribedText]) -> list[TranscribedText]:
+    """Give an answer below a cut its section heading, when the overlap proves it.
+
+    Pieces overlap, so an answer near a cut is read twice: once with its heading
+    and once without. That repeat names the section for it and for the answers
+    after it, up to the next heading. Nothing is assumed without such a repeat.
+    """
+    pieces: dict[tuple[float, float, float, float], list[TranscribedText]] = {}
+    for text in texts:
+        box = text.piece
+        pieces.setdefault((box.x0, box.y0, box.x1, box.y1), []).append(text)
+    known: dict[tuple[str, str], set[str]] = {}
+    result: list[TranscribedText] = []
+    for members in pieces.values():
+        current = ""
+        fixed: list[TranscribedText] = []
+        for text in members:
+            if _compact(text.section) not in _NO_SECTION:
+                current = ""
+            else:
+                repeated = known.get((_normalise(text.label), _compact(text.value)))
+                if repeated is not None:
+                    current = next(iter(repeated)) if len(repeated) == 1 else ""
+                text = text.model_copy(update={"section": current})
+            fixed.append(text)
+        for text in fixed:
+            if text.section and _normalise(text.label):
+                key = (_normalise(text.label), _compact(text.value))
+                known.setdefault(key, set()).add(text.section)
+        result.extend(fixed)
+    return result
+
+
+def drop_cut_answers(texts: Sequence[TranscribedText]) -> list[TranscribedText]:
+    """Of a row read in two overlapping pieces, keep the answer that was whole.
+
+    Only when the same label has, in the other piece, an answer that starts or
+    ends with this one: that one lost its end at the cut.
+    """
+
+    def cut_short(text: TranscribedText) -> bool:
+        short, label = _compact(text.value), _normalise(text.label)
+        return (
+            len(short) >= _CUT_MIN
+            and bool(label)
+            and any(
+                other.piece != text.piece
+                and other.piece.y0 < text.piece.y1
+                and text.piece.y0 < other.piece.y1
+                and other.piece.x0 < text.piece.x1
+                and text.piece.x0 < other.piece.x1
+                and (
+                    not other.section
+                    or not text.section
+                    or _compact(other.section) == _compact(text.section)
+                )
+                and _normalise(other.label) == label
+                and len(whole := _compact(other.value)) > len(short)
+                and (whole.startswith(short) or whole.endswith(short))
+                for other in texts
+            )
+        )
+
+    return [text for text in texts if not cut_short(text)]
+
+
+def locate_texts(
+    texts: Sequence[TranscribedText], fields: Sequence[FieldSpec], *, page_index: int
+) -> list[FieldLocalization]:
+    """Field values of one page from everything read on it (no model needed)."""
+    found: list[FieldLocalization] = []
+    for text in drop_cut_answers(carry_sections(texts)):
+        item = TranscribedItem(text.section, text.label, text.value)
+        found.extend(
+            locate_items([item], fields, tile=text.piece, page_index=page_index)
+        )
+    return drop_repeats(found)
+
+
+def unmatched_texts(
+    texts: Sequence[TranscribedText], fields: Sequence[FieldSpec], *, page_index: int
+) -> list[UnmatchedText]:
+    """Each different reading that no column takes."""
+    kept: dict[tuple[str, str], UnmatchedText] = {}
+    for text in carry_sections(texts):
+        if not fields_for_item(text.label, text.value, fields):
+            kept.setdefault(
+                (_normalise(text.label), _compact(text.value)),
+                UnmatchedText(
+                    page_index=page_index,
+                    section=text.section,
+                    label=text.label,
+                    value=text.value,
+                ),
+            )
+    return list(kept.values())
 
 
 def locate_items(
@@ -183,19 +385,19 @@ def locate_items(
     """Turn transcribed pairs into field values located at their page piece."""
     found: list[FieldLocalization] = []
     for item in items:
-        for field in fields_for_label(item.label, fields):
+        for field in fields_for_item(item.label, item.value, fields):
             section = _NOT_WORD.sub("_", item.section.casefold()).strip("_")
             section = re.sub(r"[^a-z0-9_]", "", section)[:48]
             try:
                 found.append(
                     FieldLocalization(
                         field_key=field.key,
-                        field_label=item.label,
-                        section_id=section or "unknown",
+                        field_label=item.label or "(no label)",
+                        section_id=section if section not in _NO_SECTION else "unknown",
                         page_index=page_index,
                         label_bbox=tile,
                         value_bbox=tile,
-                        value=item.value,
+                        value=_pin_or_text(field, item.value) or item.value,
                         method=TRANSCRIPTION_METHOD,
                         reason="label_matched_in_transcription",
                     )

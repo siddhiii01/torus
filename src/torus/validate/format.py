@@ -67,10 +67,16 @@ def _indian_mobile(value: str, _ctx: ValidationContext) -> str | None:
     return None
 
 
+_SUBSCRIBER = re.compile(r"[2-7]\d{5,7}")
+
+
 def _indian_landline(value: str, _ctx: ValidationContext) -> str | None:
     parsed = _phone_digits(value)
     if parsed is None:
         return "not_digits"
+    # Forms print the STD code in its own box: the number alone is complete.
+    if not parsed[1] and _SUBSCRIBER.fullmatch(parsed[0]):
+        return None
     digits = _strip_country_and_trunk(parsed[0], plus=parsed[1])
     if len(digits) != 10:
         return "bad_length"

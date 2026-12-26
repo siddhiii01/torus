@@ -35,6 +35,7 @@ samples/
 *.eml
 *.xls
 *.xlsx
+*_readings.json
 *.xlsm
 *.csv
 !requirements.txt

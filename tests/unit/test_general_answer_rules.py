@@ -112,9 +112,10 @@ def test_written_words_stay_visible_when_nothing_better_exists(template) -> None
     )
 
 
-def test_damaged_date_still_competes_with_a_clean_one(template) -> None:
+def test_more_complete_date_is_shown_and_both_are_noted(template) -> None:
     value = _one(template, _obs("dob", "1 0 1980"), _obs("dob", "01/02/1980"))
-    assert value.value == "1 0 1980 | 01/02/1980"
+    assert value.value == "01/02/1980" and "1 0 1980" in (value.reason or "")
+    assert value.status is FieldStatus.NEEDS_REVIEW
 
 
 @pytest.mark.parametrize("text", ["YES / NO", "yes/no", "Y | N", "NO / YES"])
@@ -230,7 +231,7 @@ def test_extra_row_repeats_the_decision_made_on_the_main_row(template) -> None:
     for key in template.repeat_on_address_rows:
         assert rows[1][key] == rows[0][key]
     assert rows[1]["customer_name"].value == "JANE DOE"
-    assert rows[1]["gender"].value == "F"
+    assert rows[1]["gender"].value == "Female"
 
 
 def test_unclear_office_block_stays_on_one_row(template) -> None:

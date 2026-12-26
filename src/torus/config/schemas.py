@@ -6,6 +6,7 @@ models through ``torus.config.load_config``; they never hard-code field lists.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Literal
 
@@ -1089,6 +1090,13 @@ class VisionLocalizationConfig(BaseModel):
             "overlapping page pieces and Torus matches the labels to fields."
         ),
     )
+    cut: Literal["grid", "strips"] = Field(
+        default="grid",
+        description=(
+            "grid: tile_rows x tile_cols overlapping pieces. strips: tile_rows "
+            "full-width strips cut between text lines; tile_cols is not used."
+        ),
+    )
     tile_rows: int = Field(default=3, ge=1, le=8)
     tile_cols: int = Field(default=2, ge=1, le=8)
     tile_overlap: float = Field(default=0.2, ge=0.0, le=0.5)
@@ -1701,6 +1709,10 @@ class OutputFormat(BaseModel):
         ),
     )
     name_case: NameCase = NameCase.PRESERVE
+    value_map: dict[str, str] = Field(
+        default_factory=dict,
+        description="Lower-case reading -> text the client writes (m -> Male).",
+    )
 
     @field_validator("date_format")
     @classmethod
@@ -1732,6 +1744,25 @@ class AddressSplit(BaseModel):
             msg = "keys must be unique non-empty strings"
             raise ValueError(msg)
         return value
+
+
+class DocumentKind(BaseModel):
+    """A document recognised from words printed on its page (config, no code)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1)
+    page_types: list[str] = Field(min_length=1)
+    words: list[str] = Field(
+        default_factory=list,
+        description="Phrases printed on it; empty = the default for its page types.",
+    )
+    number_field: str | None = Field(
+        default=None,
+        description="Column whose value, found on the page, also proves this kind.",
+    )
+    source_text: str = Field(min_length=1, description="Name in source columns.")
+    code: str | None = Field(default=None, description="Short code, as in ``6(ST)``.")
 
 
 class FieldSpec(BaseModel):
@@ -1793,14 +1824,49 @@ class FieldSpec(BaseModel):
             "gives way to a reading that has one."
         ),
     )
-    derived: Literal["page_count", "evidence_page"] | None = Field(
+    derived: (
+        Literal[
+            "page_count",
+            "evidence_page",
+            "file_name",
+            "address_type",
+            "address_source",
+            "source",
+            "document_present",
+            "document_code",
+            "found_fields",
+        ]
+        | None
+    ) = Field(
         default=None,
         description=(
-            "Computed, not read: the file's page count, or the page on which "
-            "``derived_from`` was found."
+            "Computed by rule, never read from a page: see ``torus.mapping.derived``."
         ),
     )
     derived_from: str | None = None
+    derived_page_types: list[str] = Field(
+        default_factory=list,
+        description="Page types that prove a document_present / document_code column.",
+    )
+    file_name_pattern: str | None = Field(
+        default=None,
+        description="derived=file_name: the whole file name must match this.",
+    )
+    value_pattern: str | None = Field(
+        default=None,
+        description=(
+            "Shape (whole value) that identifies this field where no printed label "
+            "does. Only for shapes no other column shares."
+        ),
+    )
+    value_pattern_any_label: bool = Field(
+        default=False,
+        description="Also use value_pattern beside a label no column knows.",
+    )
+    overflow_into: list[str] = Field(
+        default_factory=list,
+        description="Columns that take further, clearly different, valid values.",
+    )
     passthrough: bool = Field(
         default=False,
         description="True for ops/system columns the engine must not fill (P8.1).",
@@ -1816,6 +1882,16 @@ class FieldSpec(BaseModel):
         ge=1,
         description="1-based column index in the client Excel sheet, when known.",
     )
+
+    @field_validator("value_pattern", "file_name_pattern")
+    @classmethod
+    def _valid_pattern(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"invalid pattern: {exc}") from exc
+        return value
 
     @field_validator("look_in", "validators", "synonyms")
     @classmethod
@@ -1885,6 +1961,37 @@ class TemplateConfig(BaseModel):
             "the block is clearly read (two or more differently labelled columns)."
         ),
     )
+    main_address_words: list[str] = Field(
+        default_factory=list,
+        description="Label words that keep a value on the person's main address row.",
+    )
+    address_row_page_types: list[str] = Field(
+        default_factory=list,
+        description="Page types whose own address gets a row when it is different.",
+    )
+    address_type_codes: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Code per address_row_sections word, plus ``main`` for every other "
+            "address (numbered when a person has several)."
+        ),
+    )
+    never_answers: list[str] = Field(
+        default_factory=list,
+        description="Whole values that are form wording, never a customer's answer.",
+    )
+    review_only_page_types: list[str] = Field(
+        default_factory=list,
+        description="Page types whose values go to the review note, never to a cell.",
+    )
+    document_kinds: list[DocumentKind] = Field(default_factory=list)
+    other_source_text: str = Field(
+        default="Other page", description="Source of a value on any other page."
+    )
+    found_labels: dict[str, str] = Field(
+        default_factory=dict,
+        description="Column -> word listed by a derived=found_fields column.",
+    )
     repeat_on_address_rows: list[str] = Field(
         default_factory=list,
         description="Person columns repeated on each extra address row.",
@@ -1910,16 +2017,24 @@ class TemplateConfig(BaseModel):
                 )
                 raise ValueError(msg)
         unknown = [k for k in self.repeat_on_address_rows if k not in key_set]
+        unknown += [k for k in self.found_labels if k not in key_set]
+        unknown += [k for f in self.fields for k in f.overflow_into if k not in key_set]
+        unknown += [
+            kind.number_field
+            for kind in self.document_kinds
+            if kind.number_field is not None and kind.number_field not in key_set
+        ]
         unknown += [
             f.key
             for f in self.fields
-            if (f.derived == "evidence_page" and f.derived_from is None)
+            if (f.derived in ("evidence_page", "source") and f.derived_from is None)
+            or (f.derived == "file_name" and f.file_name_pattern is None)
             or (f.derived_from is not None and f.derived_from not in key_set)
         ]
         if unknown:
             msg = (
-                f"template {self.id!r} repeat_on_address_rows / derived_from: "
-                f"bad field reference: {', '.join(unknown)}"
+                f"template {self.id!r} repeat_on_address_rows / derived_from / "
+                f"other column lists: bad field reference: {', '.join(unknown)}"
             )
             raise ValueError(msg)
         for spec in self.fields:

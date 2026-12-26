@@ -5,6 +5,7 @@ from __future__ import annotations
 from torus.config import load_config
 from torus.config.schemas import TemplateConfig
 from torus.core.models import BBox, FieldValue
+from torus.core.types import FieldStatus
 from torus.mapping.llm_mapper import LlmFieldMapper
 from torus.mapping.rows import FieldObservation, PlannedRow, RowPlan
 
@@ -43,9 +44,11 @@ def test_applicant_value_wins_and_the_spouse_is_only_noted() -> None:
     assert "MARY ROE" in (value.reason or "")
 
 
-def test_same_field_in_two_main_sections_keeps_both() -> None:
+def test_two_answers_give_one_cell_and_a_note_with_both() -> None:
     value = _map("gender", ("unknown", "Gender", "F"), ("unknown", "Gender", "M"))
-    assert value.value == "F | M"
+    assert value.value == "Female"
+    assert value.status is FieldStatus.NEEDS_REVIEW
+    assert "Gender: F" in (value.reason or "") and "Gender: M" in (value.reason or "")
 
 
 def test_value_found_only_in_another_section_is_kept_with_a_warning() -> None:
@@ -69,15 +72,16 @@ def test_landmark_is_used_only_without_a_better_address_line() -> None:
     assert line2.value == "MAIN ROAD"
 
 
-def test_na_is_shown_as_written_but_never_beside_a_real_answer() -> None:
-    assert _map("email_id", ("unknown", "e-mail", "-NA-")).value == "-NA-"
+def test_na_is_never_an_answer_but_stays_in_the_note() -> None:
+    alone = _map("email_id", ("unknown", "e-mail", "-NA-"))
+    assert alone.value is None and "-NA-" in (alone.reason or "")
     value = _map(
         "email_id", ("unknown", "e-mail", "-NA-"), ("unknown", "e-mail", "a@b.in")
     )
     assert value.value == "a@b.in" and "-NA-" in (value.reason or "")
 
 
-def test_answer_read_most_often_wins_and_a_tie_shows_all() -> None:
+def test_answer_read_most_often_wins_and_a_tie_is_reviewed() -> None:
     label = "PIN Code"
     value = _map(
         "address_pincode",
@@ -90,7 +94,8 @@ def test_answer_read_most_often_wins_and_a_tie_shows_all() -> None:
     assert "READ THE SAME 3 TIMES" in (value.reason or "")
     assert "700101" in (value.reason or "")
     tie = _map("address_pincode", ("a", label, "700006"), ("b", label, "700101"))
-    assert tie.value == "700006 | 700101"
+    assert tie.value == "700006" and "700101" in (tie.reason or "")
+    assert tie.status is FieldStatus.NEEDS_REVIEW
 
 
 def test_name_fragments_do_not_join_the_full_name() -> None:

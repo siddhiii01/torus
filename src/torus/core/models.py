@@ -128,6 +128,28 @@ class FieldLocalizationCandidate(BaseModel):
     open_cv_agreement: bool
 
 
+class TranscribedText(BaseModel):
+    """One answer exactly as the model read it, and the page piece it came from."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    section: str = ""
+    label: str = ""  # empty: nothing is printed beside the text
+    value: str
+    piece: BBox
+
+
+class UnmatchedText(BaseModel):
+    """A reading that belongs to no column; listed so nothing read is lost."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    page_index: int = Field(ge=0)
+    section: str = ""
+    label: str = ""
+    value: str
+
+
 class FieldLocalizationBatch(BaseModel):
     """Validated field locations returned from one local model call."""
 
@@ -138,6 +160,9 @@ class FieldLocalizationBatch(BaseModel):
     rejection_counts: dict[str, int] = Field(default_factory=dict)
     time_ms: float = Field(default=0.0, ge=0.0)
     cache_hit: bool = False
+    texts: list[TranscribedText] = Field(
+        default_factory=list, description="Every answer read, matched or not."
+    )
 
 
 class LabelAnchor(BaseModel):
@@ -390,3 +415,8 @@ class ExtractionResult(BaseModel):
     timings_ms: dict[str, float] = Field(default_factory=dict)
     model_versions: dict[str, str] = Field(default_factory=dict)
     config_hash: str = Field(min_length=1)
+    unmatched: list[UnmatchedText] = Field(default_factory=list)
+    unread_pages: list[int] = Field(
+        default_factory=list,
+        description="Pages (0-based) with a part that could not be read.",
+    )

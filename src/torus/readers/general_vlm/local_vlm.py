@@ -30,11 +30,13 @@ from torus.core.models import (
     ReadHint,
     Reading,
     Region,
+    TranscribedText,
 )
 from torus.core.remote_llm import load_remote_llm
 from torus.logging import get_logger
 from torus.preprocess.comb_lines import remove_comb_lines
 from torus.preprocess.quality_repair import stretch_levels
+from torus.preprocess.strips import strip_boxes
 from torus.readers.document_vlm.local_client import (
     LocalDocumentVlmClient,
     VlmCompletion,
@@ -52,9 +54,12 @@ from torus.readers.general_vlm.transcription import (
     TRANSCRIPTION_SCHEMA,
     build_transcription_messages,
     crop_tile,
-    drop_repeats,
     locate_items,
+    locate_texts,
+    pad_square,
     parse_transcription,
+    side_boxes,
+    split_box,
     tile_boxes,
 )
 
@@ -96,6 +101,7 @@ class LocalVlmClient(Protocol):
         *,
         image: Image.Image | None,
         schema: dict[str, Any],
+        more_images: Sequence[Image.Image] = (),
     ) -> Completion | VlmCompletion: ...
 
 
@@ -305,16 +311,23 @@ class LocalVlmReader:
         on_batch: Callable[[FieldLocalizationBatch], None] | None = None,
         progress: Callable[[str], None] | None = None,
         cleanup: PreprocessConfig | None = None,
+        on_image: Callable[[str, BBox, Any], None] | None = None,
     ) -> FieldLocalizationBatch:
         """Transcribe overlapping page pieces and match their labels to fields.
 
-        A piece that fails costs only its own values; all failing raises.
+        A piece that fails is read again as two halves (a shorter answer is less
+        likely to be cut off); all failing raises.
         """
         client = self._require_page_client()
         page = _as_rgb(image)
-        tiles = tile_boxes(config.tile_rows, config.tile_cols, config.tile_overlap)
-        found: list[FieldLocalization] = []
+        # More cuts along the longer side, so pieces stay close to square.
+        rows, cols = config.tile_rows, config.tile_cols
+        strips = config.cut == "strips"
+        if page.width > page.height:
+            rows, cols = (max(1, math.ceil(rows / 2)), 1) if strips else (cols, rows)
+        texts: list[TranscribedText] = []
         failed = 0
+        answered = 0
         last_error: ReaderError | None = None
         started = time.perf_counter()
 
@@ -334,12 +347,42 @@ class LocalVlmReader:
         except Exception as exc:  # noqa: BLE001
             say(f"clean-up FAILED ({type(exc).__name__}); reading the page without it")
 
-        for number, tile in enumerate(tiles, start=1):
-            say(f"piece {number}/{len(tiles)}: Gemma is transcribing it")
+        tiles = (
+            strip_boxes(page, rows, config.tile_overlap)
+            if strips
+            else tile_boxes(rows, cols, config.tile_overlap)
+        )
+        pending = deque(
+            (f"piece {number}/{len(tiles)}", tile, True)
+            for number, tile in enumerate(tiles, start=1)
+        )
+        halves_failed = 0
+        while pending:
+            name, tile, may_split = pending.popleft()
+            say(f"{name}: Gemma is transcribing it")
+            piece = crop_tile(page, tile)
+            # White margins would only take detail away from a wide strip.
+            piece = _downscale(
+                piece if strips else pad_square(piece), self._page_max_side
+            )
+            close_ups: list[Image.Image] = []
+            if strips:
+                # The model gives every image the same detail, so a whole strip
+                # alone is read worse; its two halves in the same request fix that.
+                for side, part in zip(("left", "right"), side_boxes(tile), strict=True):
+                    half = _downscale(
+                        pad_square(crop_tile(page, part)), self._page_max_side
+                    )
+                    close_ups.append(half)
+                    if on_image is not None:
+                        on_image(f"{name} {side} close-up", part, half)
+            if on_image is not None:
+                on_image(name, tile, piece)
             try:
                 completion = client.complete_structured(
-                    build_transcription_messages(),
-                    image=_downscale(crop_tile(page, tile), self._page_max_side),
+                    build_transcription_messages(close_ups=bool(close_ups)),
+                    image=piece,
+                    **({"more_images": close_ups} if close_ups else {}),
                     schema=TRANSCRIPTION_SCHEMA,
                 )
                 if getattr(completion, "done_reason", None) == "length":
@@ -347,21 +390,45 @@ class LocalVlmReader:
                 items = parse_transcription(completion.text)
                 located = locate_items(items, fields, tile=tile, page_index=page_index)
             except ReaderError as exc:
-                failed += 1
                 last_error = exc
-                say(f"piece {number}/{len(tiles)}: FAILED ({str(exc)[:200]})")
+                # Both halves failing too means the server, not the piece.
+                if may_split and halves_failed < 2:
+                    say(f"{name}: FAILED ({str(exc)[:200]}); reading it as two halves")
+                    pending.extendleft(
+                        (f"{name}, half {half}", box, False)
+                        for half, box in reversed(
+                            list(
+                                enumerate(
+                                    split_box(tile, page.size, rows_only=strips),
+                                    start=1,
+                                )
+                            )
+                        )
+                    )
+                else:
+                    failed += 1
+                    halves_failed += not may_split
+                    say(f"{name}: FAILED ({str(exc)[:200]})")
                 continue
-            found.extend(located)
+            answered += 1
+            halves_failed = 0
+            texts.extend(
+                TranscribedText(
+                    section=item.section, label=item.label, value=item.value, piece=tile
+                )
+                for item in items
+            )
             say(
-                f"piece {number}/{len(tiles)}: {len(items)} answers read, "
+                f"{name}: {len(items)} answers read, "
                 f"{len(located)} belong to configured fields"
             )
             if on_batch is not None:
                 on_batch(FieldLocalizationBatch(fields=located))
-        if last_error is not None and failed == len(tiles):
+        if last_error is not None and answered == 0:
             raise last_error
         return FieldLocalizationBatch(
-            fields=drop_repeats(found),
+            fields=locate_texts(texts, fields, page_index=page_index),
+            texts=texts,
             rejected_count=failed,
             rejection_counts={"request_failed": failed} if failed else {},
             time_ms=(time.perf_counter() - started) * 1000.0,

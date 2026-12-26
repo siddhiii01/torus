@@ -49,6 +49,14 @@ SKIPPED_STATUS = "skipped_status"
 SKIPPED_EMPTY = "skipped_empty"
 SKIPPED_INVALID = "skipped_invalid"
 
+COLUMNS_SHEET = "Torus Columns"
+LEFTOVERS_SHEET = "Torus Unmatched"
+OUTCOME_VALUE = "VALUE"
+OUTCOME_REVIEW = "REVIEW"
+OUTCOME_ABSENT = "NOT FOUND IN PDF"
+OUTCOME_CLIENT = "CLIENT DATA NEEDED"
+OUTCOME_FIRST_ROW = "ON THE FILE'S FIRST ROW"
+
 
 @dataclass(frozen=True)
 class WriteSummary:
@@ -171,8 +179,9 @@ def write_workbook(
             "change output.evidence_sheet"
         )
     review_sheet_name = "Torus Review"
-    if review_sheet_name in wb.sheetnames:
-        raise OutputError(f"template already has a sheet named {review_sheet_name!r}")
+    for name in (review_sheet_name, COLUMNS_SHEET, LEFTOVERS_SHEET):
+        if name in wb.sheetnames:
+            raise OutputError(f"template already has a sheet named {name!r}")
     ws = wb[headers.sheet]
     _check_headers(ws, headers.header_row, fields, template.id)
 
@@ -199,6 +208,7 @@ def write_workbook(
     ev_row = 2
     n_rows = 0
     review_items: list[tuple[Any, ...]] = []
+    column_rows: list[tuple[int, int, dict[str, FieldValue]]] = []
     for result in results:
         for row_index, row in enumerate(result.rows):
             for spec in fields:
@@ -290,6 +300,7 @@ def write_workbook(
                             "\n".join(format_evidence(e) for e in fv.evidence),
                         )
                     )
+            column_rows.append((next_row, row_index, row))
             next_row += 1
             n_rows += 1
 
@@ -314,6 +325,9 @@ def write_workbook(
     review.freeze_panes = "A2"
     review.auto_filter.ref = review.dimensions
 
+    _write_column_check(wb, ws, template, column_rows)
+    _write_leftovers(wb, results)
+
     out_xlsx.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_xlsx)
     return WriteSummary(
@@ -326,6 +340,77 @@ def write_workbook(
         skipped_invalid=counts[SKIPPED_INVALID],
         skipped_empty=counts[SKIPPED_EMPTY],
     )
+
+
+def _write_table(wb: Any, name: str, table: Sequence[Sequence[Any]]) -> None:
+    from openpyxl.styles import Font
+
+    sheet = wb.create_sheet(name)
+    for r, items in enumerate(table, start=1):
+        for c, item in enumerate(items, start=1):
+            cell = sheet.cell(row=r, column=c)
+            if isinstance(item, str):
+                _set_text(cell, item)
+            else:
+                cell.value = item
+            if r == 1:
+                cell.font = Font(bold=True)
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+
+
+def _write_column_check(
+    wb: Any,
+    ws: Any,
+    template: TemplateConfig,
+    rows: Sequence[tuple[int, int, dict[str, FieldValue]]],
+) -> None:
+    """One outcome for every column of every row: no cell is empty unexplained."""
+    table: list[tuple[Any, ...]] = [
+        ("Excel row", "Column", "Excel header", "Outcome", "Reason")
+    ]
+    for excel_row, row_index, row in rows:
+        for spec in template.fields:
+            if spec.excel_col is None:
+                continue
+            filled = ws.cell(row=excel_row, column=spec.excel_col).value
+            value = row.get(spec.key)
+            reason: str | None = None
+            if spec.passthrough:
+                outcome = OUTCOME_VALUE if filled else OUTCOME_CLIENT
+            elif row_index and spec.cardinality is Cardinality.PER_PACK and not filled:
+                outcome = OUTCOME_FIRST_ROW
+            elif value is not None and value.status is FieldStatus.NEEDS_REVIEW:
+                outcome, reason = OUTCOME_REVIEW, value.reason
+            elif value is not None and value.value:
+                outcome = OUTCOME_VALUE
+            else:
+                outcome = OUTCOME_ABSENT
+            table.append(
+                (excel_row, spec.excel_col, spec.excel_header, outcome, reason)
+            )
+    _write_table(wb, COLUMNS_SHEET, table)
+
+
+def _write_leftovers(wb: Any, results: Sequence[ExtractionResult]) -> None:
+    """Everything read that no column took, and pages not fully read."""
+    table: list[tuple[Any, ...]] = [("Document", "Page", "Section", "Label", "Text")]
+    for result in results:
+        for page in result.unread_pages:
+            note = "PART OF THIS PAGE COULD NOT BE READ; check it by hand"
+            table.append((result.document_id, page + 1, None, None, note))
+        for item in result.unmatched:
+            table.append(
+                (
+                    result.document_id,
+                    item.page_index + 1,
+                    item.section,
+                    item.label,
+                    item.value,
+                )
+            )
+    if len(table) > 1:
+        _write_table(wb, LEFTOVERS_SHEET, table)
 
 
 def write_blank_template(template: TemplateConfig, path: Path) -> Path:

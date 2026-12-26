@@ -188,8 +188,9 @@ def test_deb_v1_loads_and_matches_schemas() -> None:
         for entry in groups["scored"]
     }
     passthrough_keys = set(groups["passthrough"])
-    # Duplicate header column is not listed under scored or passthrough.
-    expected_passthrough = passthrough_keys | {"bank_lan_dup"}
+    # The duplicate header column is filled by the same rule as its original.
+    scored_match["bank_lan_dup"] = scored_match["bank_lan"]
+    expected_passthrough = passthrough_keys
 
     cfg = load_config()
     template = cfg.template("deb_v1")
@@ -213,8 +214,8 @@ def test_deb_v1_loads_and_matches_schemas() -> None:
         if col["key"] in scored_match:
             assert field.passthrough is False
             assert field.match == scored_match[col["key"]]
-            # page_count is pack metadata from ingest, not located on a page type.
-            if col["key"] != "page_count":
+            # Rule-filled columns are not located on a page type.
+            if field.derived is None:
                 assert field.look_in, f"{col['key']}: scored fields need look_in"
         else:
             assert col["key"] in expected_passthrough
@@ -253,7 +254,8 @@ def test_deb_v1_loads_and_matches_schemas() -> None:
     dup = template.field("bank_lan_dup")
     assert dup is not None
     assert dup.duplicate_of == "bank_lan"
-    assert dup.passthrough is True
+    assert dup.passthrough is False
+    assert dup.derived == "file_name"
 
     # Row-key fields used for alignment (schemas/deb/row_key.md) are present.
     for key in ("person_name", "customer_name", "address_type", "address_source"):

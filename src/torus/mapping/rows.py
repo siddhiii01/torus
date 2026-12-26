@@ -14,16 +14,21 @@ internals; the pipeline adapts person detection (P3.4) and label anchoring
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from difflib import SequenceMatcher
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from torus.config.schemas import Cardinality, TemplateConfig
 from torus.core.errors import MappingError
 from torus.core.models import BBox, ValidationResult
-from torus.core.types import FieldStatus
+from torus.core.types import FieldStatus, FieldType
 
 MAIN_ADDRESS_GROUP = "main"
+CARD_ADDRESS_GROUP = "page:"
+_ADDRESS_WORDS = 3  # a whole address, not a stray word
+_SAME_ADDRESS = 0.8
 UNASSIGNED_PASSTHROUGH = "passthrough_column"
 UNASSIGNED_SHARED_PAGE = "shared_page_multi_person"
 UNASSIGNED_AMBIGUOUS_ADDRESS = "ambiguous_address_group"
@@ -74,8 +79,9 @@ class FieldObservation(BaseModel):
     section_id: str | None = None
     doubtful_page: bool = Field(
         default=False,
-        description="Read from a page the classifier called blank; review only.",
+        description="Read from a page that holds no answers (blank, checklist, ...).",
     )
+    page_type: str | None = None
 
 
 class PlannedRow(BaseModel):
@@ -111,8 +117,30 @@ def _reading_order(obs: FieldObservation) -> tuple[int, float, float, str, str]:
     return (obs.page_index, obs.bbox.y0, obs.bbox.x0, obs.region_id, obs.column_key)
 
 
-def _section_words(section: str | None) -> set[str]:
-    return set((section or "").casefold().replace("_", " ").split())
+def _plain_words(text: str | None) -> set[str]:
+    return set(re.findall(r"[^\W_]+", (text or "").casefold()))
+
+
+def names_place(obs: FieldObservation, words: Sequence[str]) -> bool:
+    """The section heading or the printed label contains one of these words."""
+    printed = _plain_words(obs.section_id) | _plain_words(obs.pdf_label)
+    return any(_plain_words(word) <= printed for word in words if word.strip())
+
+
+def _same_place(left: str, right: str) -> bool:
+    a, b = ("".join(sorted_words(t)) for t in (left, right))
+    return bool(a and b) and SequenceMatcher(None, a, b).ratio() >= _SAME_ADDRESS
+
+
+def _house_and_pins(texts: Sequence[str]) -> tuple[set[str], set[str]]:
+    """First number of each line, and every six-digit PIN."""
+    numbers = [re.findall(r"\d+(?:[/-]\d+)*", text) for text in texts]
+    pins = {n for found in numbers for n in found if re.fullmatch(r"[1-9]\d{5}", n)}
+    return {found[0] for found in numbers if found} - pins, pins
+
+
+def sorted_words(text: str) -> list[str]:
+    return sorted(_plain_words(text))
 
 
 def group_address_blocks(
@@ -120,57 +148,120 @@ def group_address_blocks(
     observations: Sequence[FieldObservation],
     template: TemplateConfig,
 ) -> list[FieldObservation]:
-    """Give a clearly read address block of a configured section its own row.
+    """Give each clearly read further address of a person its own row.
 
-    At most one extra row per person and configured section word: the block (one
-    section on one page) with the most address columns, and only when two or more
-    different printed labels were read there. Everything less certain stays on
-    the person's main row, exactly as without this step.
+    Two kinds, both named by the template: a block under a configured heading
+    (an office), and the address on a page of a configured type (an identity
+    card) when it differs from the addresses already placed. A block counts as
+    clearly read when two or more columns with different printed labels were read
+    in one section of one page, or, on such a card, a whole address line was. Everything
+    less certain stays on the person's main row, exactly as without this step.
     """
     person_of = {owner.page_index: owner.person_index for owner in owners}
-    address_keys = {
-        spec.key
+    specs = {
+        spec.key: spec
         for spec in template.scored_fields()
-        if spec.cardinality is Cardinality.PER_ADDRESS
+        if spec.cardinality is Cardinality.PER_ADDRESS and spec.derived is None
     }
     movable = [
         (index, obs)
         for index, obs in enumerate(observations)
-        if obs.column_key in address_keys
+        if obs.column_key in specs
         and obs.address_group is None
         and not obs.doubtful_page
     ]
+
+    def is_address(obs: FieldObservation) -> bool:
+        return specs[obs.column_key].type is FieldType.ADDRESS
+
     group_of: dict[int, str] = {}
     for word in template.address_row_sections:
-        blocks: dict[int | None, dict[tuple[int, str], list[int]]] = {}
-        for index, obs in movable:
-            if index in group_of or word.casefold() not in _section_words(
-                obs.section_id
+        named = [
+            (index, obs)
+            for index, obs in movable
+            if index not in group_of
+            and names_place(obs, [word])
+            and not _plain_words(obs.pdf_label)
+            & {w.casefold() for w in template.main_address_words}
+        ]
+        for person in {person_of.get(obs.page_index) for _, obs in named}:
+            mine = [(i, o) for i, o in named if person_of.get(o.page_index) == person]
+            blocks: dict[tuple[int, str], list[FieldObservation]] = {}
+            for _, obs in mine:
+                key = (obs.page_index, obs.section_id or "")
+                blocks.setdefault(key, []).append(obs)
+            if any(
+                len({(o.pdf_label or "").casefold() for o in block}) >= 2
+                and len({o.column_key for o in block}) >= 2
+                and any(is_address(o) for o in block)
+                for block in blocks.values()
             ):
-                continue
-            person = person_of.get(obs.page_index)
-            block = (obs.page_index, obs.section_id or "")
-            blocks.setdefault(person, {}).setdefault(block, []).append(index)
-        for person_blocks in blocks.values():
-            best = max(
-                person_blocks.values(),
-                key=lambda ids: len({observations[i].column_key for i in ids}),
+                # The place is real: its phone and PIN on other pages belong too.
+                group_of.update((i, word.casefold()) for i, _ in mine)
+
+    cards: dict[tuple[int | None, int], list[int]] = {}
+    for index, obs in movable:
+        if index not in group_of and obs.page_type in template.address_row_page_types:
+            key_ = (person_of.get(obs.page_index), obs.page_index)
+            cards.setdefault(key_, []).append(index)
+    placed: dict[int | None, list[str]] = {}
+    pins_of: dict[int | None, set[str]] = {}
+    for index, obs in movable:
+        on_card = obs.page_type in template.address_row_page_types
+        if index in group_of or on_card:
+            continue
+        person = person_of.get(obs.page_index)
+        if is_address(obs):
+            placed.setdefault(person, []).append(obs.text)
+        if specs[obs.column_key].type is FieldType.PIN:
+            pins_of.setdefault(person, set()).add(re.sub(r"\D", "", obs.text))
+    for (person, page), indexes in cards.items():
+        lines = list(
+            dict.fromkeys(
+                observations[i].text for i in indexes if is_address(observations[i])
             )
-            labels = {(observations[i].pdf_label or "").casefold() for i in best}
-            columns = {observations[i].column_key for i in best}
-            if len(labels) >= 2 and len(columns) >= 2:
-                group_of.update(dict.fromkeys(best, word.casefold()))
-    # Never move a person's only address off the main row.
-    main_people = {
-        person_of.get(obs.page_index) for i, obs in movable if i not in group_of
+        )
+        known = placed.setdefault(person, [])
+        whole = [t for t in lines if len(sorted_words(t)) >= _ADDRESS_WORDS]
+        if not whole and len({observations[i].column_key for i in indexes}) < 2:
+            continue
+        if not lines or any(_same_place(line, k) for line in lines for k in known):
+            continue
+        # Same house number and PIN: the same home, however the street was read.
+        pin_texts = [
+            observations[i].text
+            for i in indexes
+            if specs[observations[i].column_key].type is FieldType.PIN
+        ]
+        houses, pins = _house_and_pins([*lines, *pin_texts])
+        known_houses, known_pins = _house_and_pins(known)
+        known_pins |= pins_of.get(person, set())
+        if houses & known_houses and pins & known_pins:
+            continue
+        known.extend(lines)
+        pins_of.setdefault(person, set()).update(pins)
+        group_of.update(dict.fromkeys(indexes, f"{CARD_ADDRESS_GROUP}{page:05d}"))
+
+    # A person always has a main row: with no other address, the first group is it.
+    people_with_main = {
+        person_of.get(obs.page_index)
+        for i, obs in movable
+        if i not in group_of and is_address(obs)
     }
-    split_people = {
-        person_of.get(observations[i].page_index) for i in group_of
-    } & main_people
+    first_group: dict[int | None, str] = {}
+    for index in sorted(group_of, key=lambda i: _group_rank(group_of[i])):
+        person = person_of.get(observations[index].page_index)
+        if person not in people_with_main:
+            first_group.setdefault(person, group_of[index])
+    for index, name in list(group_of.items()):
+        person = person_of.get(observations[index].page_index)
+        if first_group.get(person) == name:
+            del group_of[index]
+    split_people = {person_of.get(observations[i].page_index) for i in group_of}
     result: list[FieldObservation] = []
     for index, obs in enumerate(observations):
         if (
-            obs.column_key in address_keys
+            obs.column_key in specs
             and obs.address_group is None
             and person_of.get(obs.page_index) in split_people
         ):
@@ -179,6 +270,15 @@ def group_address_blocks(
             )
         result.append(obs)
     return result
+
+
+def _group_rank(name: str) -> tuple[int, str]:
+    """Row order of a person: main address, card addresses by page, the rest."""
+    if name == MAIN_ADDRESS_GROUP:
+        return (0, "")
+    if name.startswith(CARD_ADDRESS_GROUP):
+        return (1, name)
+    return (2, "")
 
 
 def plan_rows(
@@ -250,9 +350,8 @@ def plan_rows(
     rows: list[PlannedRow] = []
     for person in persons:
         # Main address first (stable): it is the row that carries person values.
-        person_groups: list[str | None] = sorted(
-            groups[person], key=lambda name: name != MAIN_ADDRESS_GROUP
-        ) or [None]
+        ordered_groups = sorted(groups[person], key=_group_rank)
+        person_groups: list[str | None] = [*ordered_groups] or [None]
         for group_index, group in enumerate(person_groups):
             values: dict[str, list[FieldObservation]] = {}
             if group_index == 0:

@@ -155,7 +155,7 @@ def test_deb_template_row_key_and_scored_fields() -> None:
     assert template.row_key.disambiguator is not None
     scored = {f.key for f in template.scored_fields()}
     assert "person_name" in scored
-    assert "bank_lan" not in scored  # passthrough
+    assert "system_lan" not in scored  # passthrough
     addr = template.field("address_source")
     assert addr is not None
     assert addr.normalize is NormalizeKind.ADDRESS_SOURCE

@@ -106,3 +106,33 @@ python -m torus.learn export | register | registry | promote
 ```
 
 Needs reviewed corrections (none exist yet) and the `train` extra.
+
+## Rebuild the Excel without calling the model
+
+Every full run also saves `<name>_readings.json` beside the workbook: everything the
+model read, before any decision. After changing labels or rules in `config/`, make
+the workbooks again in seconds, with no page image sent anywhere:
+
+```powershell
+python -m torus rebuild ..\output --out ..\output_rebuilt
+```
+
+The file holds customer data, exactly like the workbook. It is git-ignored; keep it
+outside the repo. A rebuild cannot change what was read, only where it is placed.
+
+Extra sheets in each workbook: `Torus Columns` (one outcome for each of the 73
+columns), `Torus Unmatched` (text that no column took, and pages not fully read),
+`Torus Review` (alternatives and reasons).
+
+## See what is sent to the model
+
+Add `--save-images` to a run. Under `<out>/images/<file>/page_NN_<type>/`:
+
+- `1_cleaned_page.jpg`: the page after clean-up.
+- `2_sent_piece_N_of_M.jpg`: each full-width strip, as it is sent. Its left and right
+  close-ups go in the same request and are saved beside it.
+- `3_values_marked.jpg`: numbered values. Green is the value, orange is its printed
+  label, blue is a piece. Positions come from Tesseract on this machine, not from the
+  model, so a value it cannot place is listed without a rectangle.
+
+These are customer documents: keep them outside the repo and delete them after use.
