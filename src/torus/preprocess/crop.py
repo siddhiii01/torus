@@ -140,7 +140,10 @@ def apply_crop(
         )
 
     cropped = crop_image(page.image, detected.box)
-    page.bind_image(cropped)
+    page.bind_image(
+        cropped,
+        transforms=(f"content_crop_box_xyxy:{detected.box!r}", "convert_mode:RGB"),
+    )
     page.width = cropped.size[0]
     page.height = cropped.size[1]
     return CropResult(

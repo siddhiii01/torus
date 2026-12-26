@@ -12,6 +12,9 @@ readers can try each view.
 
 from __future__ import annotations
 
+import io
+import subprocess
+from collections.abc import Sequence
 from typing import cast
 
 import cv2
@@ -20,9 +23,11 @@ from numpy.typing import NDArray
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from torus.classify.text_cues import normalize_text
 from torus.config.schemas import OrientationConfig
 from torus.core.models import Page
 from torus.core.types import OrientationDegrees
+from torus.readers.tesseract.printed import find_binary
 
 _ORIENTATIONS: tuple[OrientationDegrees, ...] = (0, 90, 180, 270)
 
@@ -43,8 +48,15 @@ class OrientationResult(BaseModel):
 def detect_orientation(
     image: Image.Image,
     config: OrientationConfig | None = None,
+    *,
+    vocabulary: Sequence[str] = (),
 ) -> OrientationResult:
-    """Estimate page orientation with classic and classifier estimators."""
+    """Use geometry to choose an axis, then local OCR to resolve its direction.
+
+    A page is only rotated when the OCR vocabulary score has a clear lead. If
+    Tesseract, readable words, or a clear margin is unavailable, preserve the
+    ingested pixels and leave both orientations available for review.
+    """
     cfg = config if config is not None else OrientationConfig()
     if not cfg.enabled:
         return OrientationResult(
@@ -58,15 +70,80 @@ def detect_orientation(
 
     classic, classic_score = classic_orientation(image)
     classifier, classifier_score = classifier_orientation(image)
-    agreed = classic == classifier
+    same_axis = int(classic) % 180 == int(classifier) % 180
+    axis = int(classic) % 180
+    candidates = (
+        (cast(OrientationDegrees, axis), cast(OrientationDegrees, axis + 180))
+        if same_axis
+        else _candidates_for_reading(classic, classifier)
+    )
+    if same_axis and vocabulary:
+        scored = [
+            (orientation, _orientation_text_score(image, orientation, vocabulary))
+            for orientation in candidates
+        ]
+        usable = [
+            (orientation, score) for orientation, score in scored if score is not None
+        ]
+        if len(usable) == 2:
+            usable.sort(key=lambda item: item[1], reverse=True)
+            best_orientation, best_score = usable[0]
+            second_score = usable[1][1]
+            if best_score >= 2 and best_score - second_score >= 2:
+                return OrientationResult(
+                    classic=best_orientation,
+                    classifier=best_orientation,
+                    classic_score=classic_score,
+                    classifier_score=classifier_score,
+                    agreed=True,
+                    candidates_for_reading=(best_orientation,),
+                )
+    agreed = classic == 0 and classifier == 0
     return OrientationResult(
         classic=classic,
         classifier=classifier,
         classic_score=classic_score,
         classifier_score=classifier_score,
         agreed=agreed,
-        candidates_for_reading=_candidates_for_reading(classic, classifier),
+        candidates_for_reading=candidates,
     )
+
+
+def _orientation_text_score(
+    image: Image.Image,
+    orientation: OrientationDegrees,
+    vocabulary: Sequence[str],
+) -> int | None:
+    """Count configured vocabulary words recognized in one rotated preview."""
+    binary = find_binary()
+    if binary is None or not vocabulary:
+        return None
+
+    preview = _rotate_cw(image, orientation)
+    preview.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    preview.save(encoded, format="PNG")
+    try:
+        result = subprocess.run(
+            [binary, "stdin", "stdout", "--psm", "6"],
+            input=encoded.getvalue(),
+            capture_output=True,
+            timeout=8.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+
+    words = set(normalize_text(result.stdout.decode("utf-8", errors="replace")).split())
+    expected = {
+        word
+        for phrase in vocabulary
+        for word in normalize_text(phrase).split()
+        if len(word) >= 3
+    }
+    return len(words & expected)
 
 
 def classic_orientation(image: Image.Image) -> tuple[OrientationDegrees, float]:
@@ -100,7 +177,7 @@ def upright_image(image: Image.Image, orientation: OrientationDegrees) -> Image.
 
 
 def apply_orientation(page: Page, result: OrientationResult) -> OrientationResult:
-    """If detectors agree on a non-zero orientation, upright the page image.
+    """Apply only a clear OCR-scored orientation correction.
 
     On disagreement the image is left unchanged so readers can try each
     candidate in ``result.candidates_for_reading``.
@@ -108,7 +185,7 @@ def apply_orientation(page: Page, result: OrientationResult) -> OrientationResul
     if not result.agreed:
         return result
 
-    correction = result.classic
+    correction = result.candidates_for_reading[0]
     if correction == 0:
         page.orientation = 0
         return result
@@ -119,7 +196,10 @@ def apply_orientation(page: Page, result: OrientationResult) -> OrientationResul
         return result
 
     corrected = upright_image(page.image, correction)
-    page.bind_image(corrected)
+    page.bind_image(
+        corrected,
+        transforms=(f"orientation_degrees:{correction}", "convert_mode:RGB"),
+    )
     page.width = corrected.size[0]
     page.height = corrected.size[1]
     page.orientation = 0

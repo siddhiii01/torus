@@ -98,7 +98,10 @@ def apply_deskew(
         )
 
     corrected = deskew_image(page.image, detected.angle_deg)
-    page.bind_image(corrected)
+    page.bind_image(
+        corrected,
+        transforms=(f"deskew_angle_degrees:{detected.angle_deg}", "convert_mode:RGB"),
+    )
     page.width = corrected.size[0]
     page.height = corrected.size[1]
     return DeskewResult(
@@ -188,19 +191,6 @@ def _angle_from_projection(
             # the page equals the clockwise content skew we report.
             best_angle = float(angle)
     return best_angle
-
-
-def _angle_from_min_area_rect(mask: NDArray[np.uint8]) -> float | None:
-    coords = cv2.findNonZero(mask)
-    if coords is None or len(coords) < 40:
-        return None
-    _center, _size, raw_angle = cv2.minAreaRect(coords)
-    # OpenCV: angle of the box's longer side relative to horizontal, in [-90, 0).
-    width, height = float(_size[0]), float(_size[1])
-    angle = float(raw_angle)
-    if width < height:
-        angle = angle + 90.0
-    return _normalize_skew_angle(angle)
 
 
 def _angle_from_hough(

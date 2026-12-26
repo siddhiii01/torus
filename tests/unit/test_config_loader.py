@@ -14,6 +14,7 @@ from torus.config import (
     compute_config_hash,
     default_config_dir,
     load_config,
+    load_pipeline,
     load_template,
 )
 from torus.core import ConfigError, ExtractionResult, FieldStatus, FieldValue
@@ -117,6 +118,8 @@ def test_repo_starters_load_and_hash() -> None:
     assert mobile.critical is True
     assert mobile.length == 10
     assert cfg.pipeline.dpi == 300
+    default_pipeline = load_pipeline(default_config_dir() / "pipeline.yaml")
+    assert default_pipeline.layout.vision_localization.enabled is False
     assert cfg.readers.get("stub_echo") is not None
     assert "application_form" in cfg.page_types.ids()
 
@@ -320,10 +323,79 @@ def test_local_overrides_flip_enabled_and_change_hash(tmp_path: Path) -> None:
     assert after.config_hash != before.config_hash
 
 
+def test_local_overrides_can_select_reader_model(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    before = load_config(tmp_path)
+    _write_yaml(
+        tmp_path / "local.yaml",
+        {"reader_models": {"stub_a": "gemma3:12b"}},
+    )
+
+    cfg = load_config(tmp_path)
+
+    reader = cfg.readers.get("stub_a")
+    assert reader is not None
+    assert reader.model == "gemma3:12b"
+    assert reader.version == "0+gemma3:12b"
+    assert cfg.config_hash != before.config_hash
+
+
+def test_local_override_enables_vision_localization(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    before = load_config(tmp_path)
+    assert before.pipeline.layout.vision_localization.enabled is False
+    _write_yaml(tmp_path / "local.yaml", {"vision_localization": True})
+
+    after = load_config(tmp_path)
+
+    assert after.pipeline.layout.vision_localization.enabled is True
+    assert after.config_hash != before.config_hash
+
+
+def test_local_yml_overrides_are_supported(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    _write_yaml(tmp_path / "local.yml", {"readers": {"stub_a": True}})
+
+    cfg = load_config(tmp_path)
+
+    stub = cfg.readers.get("stub_a")
+    assert stub is not None
+    assert stub.enabled is True
+
+
+def test_local_yaml_takes_precedence_over_local_yml(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    _write_yaml(tmp_path / "local.yaml", {"readers": {"stub_a": False}})
+    _write_yaml(tmp_path / "local.yml", {"readers": {"stub_a": True}})
+
+    cfg = load_config(tmp_path)
+
+    stub = cfg.readers.get("stub_a")
+    assert stub is not None
+    assert stub.enabled is False
+
+
 def test_unknown_local_reader_raises(tmp_path: Path) -> None:
     _minimal_tree(tmp_path)
     _write_yaml(tmp_path / "local.yaml", {"readers": {"no_such_reader": True}})
     with pytest.raises(ConfigError, match="unknown readers"):
+        load_config(tmp_path)
+
+
+def test_unknown_local_reader_model_raises(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    _write_yaml(
+        tmp_path / "local.yaml",
+        {"reader_models": {"no_such_reader": "gemma3:12b"}},
+    )
+    with pytest.raises(ConfigError, match="unknown readers"):
+        load_config(tmp_path)
+
+
+def test_blank_local_reader_model_is_rejected(tmp_path: Path) -> None:
+    _minimal_tree(tmp_path)
+    _write_yaml(tmp_path / "local.yaml", {"reader_models": {"stub_a": "  "}})
+    with pytest.raises(ConfigError, match="must not be blank"):
         load_config(tmp_path)
 
 

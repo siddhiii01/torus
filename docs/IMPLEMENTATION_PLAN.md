@@ -70,7 +70,7 @@ To dispatch agents, copy the shared preamble and the matching task brief from `d
 
 | ID | Task |
 |---|---|
-| P0.1 | Create the `src/torus/` package and the folder layout from `AGENTS.md` §3.1. Add `pyproject.toml` (Python 3.12, base deps pinned, optional extras `paddle`, `doctr`, `vlm`, `train`, `review`). |
+| P0.1 | Create the `src/torus/` package and the folder layout from `AGENTS.md` §3.1. Add `pyproject.toml` (Python 3.12, base deps pinned, optional extras `doctr`, `vlm`, `train`, `review`). |
 | P0.2 | Tooling: ruff, mypy, pytest with markers (`model`, `slow`), and pre-commit. Add a GitHub Actions workflow that runs lint, types and the non-model tests on every push and PR. |
 | P0.3 | `torus.core`: pydantic data models (`Document`, `Page`, `Region`, `Reading`, `Candidate`, `FieldValue`, `ExtractionResult`), protocols (`Reader`, `PageClassifier`, `Validator`, `FieldMapper`) and typed errors. Unit tests. |
 | P0.4 | `torus.config`: typed loader for `config/*.yaml` with schema validation and a config hash recorded in every result. Starter files: `pipeline.yaml`, `readers.yaml`, `page_types.yaml`, `templates/`. |
@@ -171,9 +171,9 @@ To dispatch agents, copy the shared preamble and the matching task brief from `d
 | ID | Task |
 |---|---|
 | P5.1 | `readers/` framework: registry, lazy loading, timeouts, a GPU/CPU device choice from `torus doctor`, batching, and caching of readings by crop hash plus reader version. |
-| P5.2 | Classic OCR family: PaddleOCR (PP-OCRv5 detection + recognition), docTR, Tesseract. Word boxes and per-character confidences where available. |
-| P5.3 | Document-VLM family: PaddleOCR-VL, GLM-OCR, MinerU, dots.ocr, olmOCR, DeepSeek-OCR, Chandra. Region- and page-level reading with layout output. Served through a local model server where useful (vLLM or Ollama). |
-| P5.4 | General-VLM family: Qwen3-VL (sizes chosen by config). Field-crop reading with constrained prompts built from the `ReadHint` (charset, length, script), returning token log-probabilities as confidence. |
+| P5.2 | Classic OCR family: docTR and Tesseract. Word boxes and per-character confidences where available. |
+| P5.3 | Local multimodal family: Gemma 4 via Ollama for crop reading and page-level field-box localization. No document content leaves the local endpoint. |
+| P5.4 | Provider-neutral local VLM reader: model tag from config; Gemma 4 is primary, with only approved local alternatives evaluated. Page localization proposes validated boxes from the configured fields; crop reading uses constrained `ReadHint` prompts. |
 | P5.5 | Character-cell reader: a small classifier for one handwritten character per comb cell (digits and letters), trained first on public handwriting datasets and later on our corrections. |
 | P5.6 | Handwriting line readers: TrOCR and PARSeq, as additional independent voters on handwritten crops. |
 | P5.7 | Script and language detection per region, which routes to readers that support that script (for example Tamil, Hindi, Arabic). |
@@ -229,7 +229,7 @@ To dispatch agents, copy the shared preamble and the matching task brief from `d
 |---|---|
 | P8.1 | Template import: read the client's Excel (headers only) and generate or update `config/templates/<id>.yaml`. Developers then add descriptions, types and validators per column (`SKILLS.md` S1). Columns the engine should not fill (internal checker columns, for example) are marked `passthrough`. |
 | P8.2 | Rows and people: decide how many rows a pack produces (per person, per address, per pack) from the template's cardinality rules. Assign each value to the right person and row. |
-| P8.3 | LLM field mapper: a local LLM (Qwen3 family, size from config) gets the field specs plus the validated candidates with their region ids, and returns JSON constrained to the template schema. Every value **must cite region ids**. Uncited values are rejected. "Not found" is allowed. Temperature 0. |
+| P8.3 | LLM field mapper: a configured local LLM gets field specs plus validated candidates with region ids and returns schema-constrained JSON. Every value **must cite region ids**. The mapper remains disabled until separately approved. |
 | P8.4 | Deterministic mapping first: columns that are directly anchored (label found, value read, validated) are filled without the LLM. The LLM handles only what needs judgement: which address is which type, free-text fields, multi-person packs. |
 | P8.5 | Excel writer: write into a copy of the client template (formatting kept). Add a second sheet with status, confidence and evidence (page and box) per cell. Colour cells by status. |
 | P8.6 | End-to-end CLI: `torus run <file or folder> --template <id> --out <xlsx>`. |
@@ -265,7 +265,7 @@ To dispatch agents, copy the shared preamble and the matching task brief from `d
 | ID | Task |
 |---|---|
 | P10.1 | Dataset builder: turn corrections into training sets per reader type (character cells, handwritten line crops, field crops for VLM fine-tuning), split by document. |
-| P10.2 | Fine-tune recipes in `config/train/`: character-cell model, TrOCR/PARSeq, and LoRA fine-tuning for the document VLM and Qwen3-VL. |
+| P10.2 | Fine-tune recipes in `config/train/`: character-cell model, TrOCR/PARSeq, and LoRA fine-tuning for approved local models. |
 | P10.3 | Model registry: versioned weights with data hash, base model, metrics and date. `config/readers.yaml` points to registry versions. |
 | P10.4 | Promotion rule: new weights replace old ones only when the hidden-set evaluation improves and silent errors stay at zero. Re-run calibration (P6.3) after every promotion. |
 | P10.5 | Active learning: prioritise review of the field types and crops where the model is least sure, so each correction teaches the most. |

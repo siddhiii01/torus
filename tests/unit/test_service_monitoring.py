@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("fastapi", reason="install the optional torus[service] extra")
 from fastapi.testclient import TestClient
 
 from torus.service.api import create_app

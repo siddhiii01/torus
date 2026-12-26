@@ -8,7 +8,7 @@ from torus.consensus import AgreementReason, check_agreement, vote
 from torus.core.models import Reading, ValidationResult
 
 RULES = VotingRules(critical_min_families=2, noncritical_min_readers=1)
-FAMILIES = {"p1": "paddle", "p2": "paddle", "t1": "tess", "v1": "vlm"}
+FAMILIES = {"p1": "doctr", "p2": "doctr", "t1": "tess", "v1": "vlm"}
 OK = [ValidationResult(validator_name="fmt", passed=True)]
 BAD = [ValidationResult(validator_name="fmt", passed=False)]
 

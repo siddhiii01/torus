@@ -47,7 +47,7 @@ Hardware is not a design constraint; readers that cannot run are skipped.
 - Document/client knowledge lives in config (`config/`), not Python.
 - Never commit or log real document content. Real data → TORUS_DATA_DIR. Tests → synthetic fixtures only.
 - Depend on `torus.core` protocols/models only — not another stage's internals.
-- Heavy imports (torch, paddle, transformers, …) only inside the reader/module that needs them.
+- Heavy imports (torch, transformers, …) only inside the reader/module that needs them.
 - No network calls in the pipeline except configured local model servers.
 - New top-level dependencies require human approval (stop and ask).
 - Protocol or core schema changes: stop and ask.
@@ -153,7 +153,7 @@ For each task: paste **Shared preamble**, then the block below.
 ```text
 ## Task
 P0.1 — Create src/torus/ package and folder layout from AGENTS.md §3.1.
-Add pyproject.toml (Python 3.12, base deps pinned, optional extras: paddle, doctr, vlm, train, review).
+Add pyproject.toml (Python 3.12, base deps pinned, optional extras: doctr, vlm, train, review).
 
 ## Skills
 —
@@ -787,7 +787,7 @@ P0.3 Reader protocol, P0.6 doctor
 
 ```text
 ## Task
-P5.2 — PaddleOCR (PP-OCRv5), docTR, Tesseract. Word boxes + per-char conf where available.
+P5.2 — docTR, Tesseract. Word boxes + per-char conf where available.
 
 ## Skills
 S2, SETUP.md
@@ -803,7 +803,7 @@ Confirm extras/licences before pinning new packages.
 
 ```text
 ## Task
-P5.3 — Document-VLM family (PaddleOCR-VL, GLM-OCR, MinerU, dots.ocr, olmOCR, DeepSeek-OCR, Chandra) via local server where useful.
+P5.3 — Document-VLM family via local server where useful.
 
 ## Skills
 S2, SETUP.md
@@ -815,11 +815,11 @@ P5.1
 Implement as plugins; not all must ship in first PR — one solid path + registry stubs OK if brief allows incremental enablement; prefer completing smoke-tested adapters one model at a time if scope explodes (report split).
 ```
 
-#### P5.4 — General VLM (Qwen3-VL)
+#### P5.4 — Provider-neutral local VLM
 
 ```text
 ## Task
-P5.4 — Qwen3-VL field-crop reading; ReadHint-constrained prompts; token log-probs as confidence.
+P5.4 — Local VLM field-crop reading with ReadHint-constrained prompts. Use Gemma 4 via Ollama as the primary model; do not use excluded model families.
 
 ## Skills
 S2, SETUP.md
@@ -1071,7 +1071,7 @@ P3.4, template cardinality
 
 ```text
 ## Task
-P8.3 — Local LLM (Qwen3 family) maps specs + validated candidates → JSON. Must cite region ids; uncited rejected; not_found allowed; temperature 0. No cloud APIs.
+P8.3 — Configured local LLM maps specs + validated candidates → JSON. Must cite region ids; uncited rejected; not_found allowed; temperature 0. No cloud APIs. Keep the mapper disabled unless separately approved.
 
 ## Skills
 S1, SETUP.md
@@ -1215,7 +1215,7 @@ S7
 
 ```text
 ## Task
-P10.2 — config/train/ recipes: char-cell, TrOCR/PARSeq, LoRA for doc VLM and Qwen3-VL.
+P10.2 — config/train/ recipes: char-cell, TrOCR/PARSeq, and LoRA for approved local models.
 
 ## Skills
 S7, SETUP.md

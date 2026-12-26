@@ -87,7 +87,7 @@ class PrintedReader(ClassicReaderBase):
             return self._predictor
 
     def read_words(self, image: Any, region: Region, hint: ReadHint) -> list[OcrWord]:
-        # docTR decoding cannot be constrained from a hint; see paddle reader.
+        # docTR decoding cannot be constrained from a hint.
         _ = hint
         import numpy as np
 

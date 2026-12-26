@@ -17,6 +17,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from torus.config.schemas import LayoutCheckboxConfig
+from torus.core.crop import CropSpec
 from torus.core.models import BBox, LabelAnchor, Region
 from torus.core.types import RegionKind
 from torus.layout.geometry import bbox_iou, pixel_to_norm_bbox
@@ -637,8 +638,4 @@ def _make_checkbox_region(
 
 
 def _norm_to_pixel(bbox: BBox, width: int, height: int) -> PixelBox:
-    x0 = int(max(0, min(width - 1, round(bbox.x0 * width))))
-    y0 = int(max(0, min(height - 1, round(bbox.y0 * height))))
-    x1 = int(max(x0 + 1, min(width, round(bbox.x1 * width))))
-    y1 = int(max(y0 + 1, min(height, round(bbox.y1 * height))))
-    return (x0, y0, x1, y1)
+    return CropSpec.from_bbox(image_size=(width, height), bbox=bbox).pixel_box

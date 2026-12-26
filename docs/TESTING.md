@@ -31,14 +31,28 @@ readers:
 ## 3. Run the pipeline on a file or folder
 
 ```
-python -m torus run <pdf-or-folder> --template deb_v1 --out out.xlsx
-python -m torus run <pdf> --template deb_v1 --template-xlsx "<client.xlsx>" --out out.xlsx
+python -m torus run <pdf-or-folder> --template deb_v1 --out <output-folder>
+python -m torus run <pdf> --template deb_v1 --template-xlsx "<client.xlsx>" --out <output-folder>
 ```
 
 The second form fills a copy of the client's workbook and keeps its formatting. The workbook gets a
-second sheet `torus_evidence` with status, confidence and evidence per cell. Progress prints to stderr.
+`torus_evidence` sheet with the OCR-matched PDF label, configured Excel column, status, confidence
+and evidence per cell, plus a `Torus Review` sheet for fields needing review. A blank PDF label means
+no label was recorded for that field; check its status and reason. Progress prints to stderr.
 Without a calibrator (`--calibrator` or `TORUS_MODEL_DIR/calibration/calibrator.json`) nothing is
 `confirmed`.
+
+For an aggregate-only diagnostics run, add `--stage-funnel` to a full run. It suppresses per-file
+progress and debug logs, prints stage survivor counts, the three largest measured-count drops, and
+page types with zero OCR words. Funnel counts and zero-word page counts are measured; drop counts
+are arithmetic differences. It cannot be combined with `--ocr-only` or `--debug-content`.
+
+During a run, progress also reports label-match decisions, value-box coordinates, and per-reader
+character counts so extraction failures can be located. It never prints OCR text or recognized values.
+
+All scored template fields are searched on every page; page-type classification no longer filters
+field lookup. Classification remains available for person/row context. Label matching uses exact
+headers and synonyms first, then the local character n-gram similarity fallback.
 
 Time one page first. Extract it into a temporary folder, not into the repo.
 

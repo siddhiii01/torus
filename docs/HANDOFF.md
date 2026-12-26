@@ -26,9 +26,9 @@ as finished.
 | Area | State |
 |---|---|
 | Accuracy on real documents | **Never measured.** Only 3 labelled cases exist (plan needs 20, 5 hidden). No hidden set. |
-| Readers | Only Tesseract has been run, and only on a few pages. Paddle, docTR, TrOCR, PARSeq and all VLM readers have **never run on real weights**. The 13 `model` tests are skipped. |
+| Readers | Only Tesseract has been run, and only on a few pages. docTR, TrOCR, PARSeq and all VLM readers have **never run on real weights**. The 13 `model` tests are skipped. |
 | Reader bake-off, calibration | Not run. All readers are `enabled: false` in `config/readers.yaml`; no calibrator exists, so **nothing can be `confirmed`**. |
-| First real result | A full 26-page pack with Tesseract only: **all 41 fillable fields came out `not_found`**, nothing written. Cause not investigated: could be weak reader output, label matching, or a wiring problem. Priority one for the next person. |
+| First real result | A full 26-page pack with Tesseract only returned **all 41 fillable fields as `not_found`**. Rerunning with Tesseract and PARSeq plus the all-page fallback also returned all 41 as `not_found`. A trace classified pages as brochure/checklist/other/blank (no application, verification, or ID pages); on a sampled page, 8 OCR-readable label regions produced 0 template-label matches, so no value boxes were anchored and PARSeq was not called. Current extraction code searches all pages directly and uses character n-gram label matching; it still needs real-document validation. |
 | Speed | Fixed for the pack tested; see below. Other readers are untimed. |
 | Review loop | **Gap:** nothing builds a review bundle from a real run. `torus review` and `torus reexport` need a bundle JSON (`torus.review.bundle.ReviewBundle`: the result plus every reading plus the source path), but `torus run` never writes one. The UI is tested only on hand-made bundles. |
 | Learning loop (P10) | Tooling exists. `corrections/` is empty and no fine-tune has ever run. |
@@ -71,9 +71,9 @@ slower; time them on the target machine.
 
 1. Set `TORUS_DATA_DIR` and `TORUS_MODEL_DIR` (outside the repo). Copy over the test cases and the client
    workbook from `torus-data/` by file transfer, not git.
-2. `python -m torus doctor`. Install the extras your machine can use (`paddle`, `doctr`, `vlm`, `review`).
+2. `python -m torus doctor`. Install the extras your machine can use (`doctr`, `vlm`, `review`).
 3. Enable readers in `config/local.yaml` (git-ignored), then run one real page with `torus run`.
-4. Find out why every field comes back `not_found` on a full pack (see the first-result row above).
+4. Install the local semantic label model, then diagnose label matches and value-box locations using the metadata-only run progress.
 5. Label 20 packs (5 hidden) with `torus label`.
 6. Run the reader bake-off, fit calibration, set thresholds so the dev set has zero silent errors.
 7. Build the review-bundle writer (see the gap above), then try the review loop with real reviewers.

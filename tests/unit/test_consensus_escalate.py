@@ -10,7 +10,7 @@ from torus.consensus import EscalationOutcome, escalate, grow_bbox
 from torus.core.models import BBox, ReadHint, Reading, Region, ValidationResult
 
 RULES = VotingRules(critical_min_families=2, noncritical_min_readers=1)
-FAMILIES = {"p1": "paddle", "t1": "tess", "big": "vlm", "big2": "vlm2"}
+FAMILIES = {"p1": "doctr", "t1": "tess", "big": "vlm", "big2": "vlm2"}
 REGION = Region(
     id="r",
     page_index=3,
@@ -132,7 +132,7 @@ def test_extra_views_never_add_a_family() -> None:
     fake = FakeRead({"p1": "42"})
     cfg = _cfg(EscalationTier(readers=["p1"], crop_margins=[0.1, 0.2]))
     out = _run([_r("p1", "42")], cfg, fake)
-    assert out.vote.agreeing_families == ["paddle"]
+    assert out.vote.agreeing_families == ["doctr"]
     assert not out.resolved
 
 

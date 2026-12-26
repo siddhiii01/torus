@@ -23,6 +23,7 @@ from torus.core.errors import MappingError
 from torus.core.models import BBox, ValidationResult
 from torus.core.types import FieldStatus
 
+MAIN_ADDRESS_GROUP = "main"
 UNASSIGNED_PASSTHROUGH = "passthrough_column"
 UNASSIGNED_SHARED_PAGE = "shared_page_multi_person"
 UNASSIGNED_AMBIGUOUS_ADDRESS = "ambiguous_address_group"
@@ -47,6 +48,7 @@ class FieldObservation(BaseModel):
     region_id: str = Field(min_length=1)
     page_index: int = Field(ge=0)
     bbox: BBox
+    pdf_label: str | None = None
     text: str
     confidence: float = Field(ge=0.0, le=1.0)
     status: FieldStatus = Field(
@@ -67,6 +69,12 @@ class FieldObservation(BaseModel):
             "Opaque id of the address block this value sits in, scoped to its "
             "person. Set by layout; None when the block is unknown."
         ),
+    )
+    localization_method: str | None = None
+    section_id: str | None = None
+    doubtful_page: bool = Field(
+        default=False,
+        description="Read from a page the classifier called blank; review only.",
     )
 
 
@@ -101,6 +109,76 @@ class RowPlan(BaseModel):
 
 def _reading_order(obs: FieldObservation) -> tuple[int, float, float, str, str]:
     return (obs.page_index, obs.bbox.y0, obs.bbox.x0, obs.region_id, obs.column_key)
+
+
+def _section_words(section: str | None) -> set[str]:
+    return set((section or "").casefold().replace("_", " ").split())
+
+
+def group_address_blocks(
+    owners: Sequence[PageOwner],
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+) -> list[FieldObservation]:
+    """Give a clearly read address block of a configured section its own row.
+
+    At most one extra row per person and configured section word: the block (one
+    section on one page) with the most address columns, and only when two or more
+    different printed labels were read there. Everything less certain stays on
+    the person's main row, exactly as without this step.
+    """
+    person_of = {owner.page_index: owner.person_index for owner in owners}
+    address_keys = {
+        spec.key
+        for spec in template.scored_fields()
+        if spec.cardinality is Cardinality.PER_ADDRESS
+    }
+    movable = [
+        (index, obs)
+        for index, obs in enumerate(observations)
+        if obs.column_key in address_keys
+        and obs.address_group is None
+        and not obs.doubtful_page
+    ]
+    group_of: dict[int, str] = {}
+    for word in template.address_row_sections:
+        blocks: dict[int | None, dict[tuple[int, str], list[int]]] = {}
+        for index, obs in movable:
+            if index in group_of or word.casefold() not in _section_words(
+                obs.section_id
+            ):
+                continue
+            person = person_of.get(obs.page_index)
+            block = (obs.page_index, obs.section_id or "")
+            blocks.setdefault(person, {}).setdefault(block, []).append(index)
+        for person_blocks in blocks.values():
+            best = max(
+                person_blocks.values(),
+                key=lambda ids: len({observations[i].column_key for i in ids}),
+            )
+            labels = {(observations[i].pdf_label or "").casefold() for i in best}
+            columns = {observations[i].column_key for i in best}
+            if len(labels) >= 2 and len(columns) >= 2:
+                group_of.update(dict.fromkeys(best, word.casefold()))
+    # Never move a person's only address off the main row.
+    main_people = {
+        person_of.get(obs.page_index) for i, obs in movable if i not in group_of
+    }
+    split_people = {
+        person_of.get(observations[i].page_index) for i in group_of
+    } & main_people
+    result: list[FieldObservation] = []
+    for index, obs in enumerate(observations):
+        if (
+            obs.column_key in address_keys
+            and obs.address_group is None
+            and person_of.get(obs.page_index) in split_people
+        ):
+            obs = obs.model_copy(
+                update={"address_group": group_of.get(index, MAIN_ADDRESS_GROUP)}
+            )
+        result.append(obs)
+    return result
 
 
 def plan_rows(
@@ -171,11 +249,15 @@ def plan_rows(
     # Pass 2: build rows, one per (person, address group).
     rows: list[PlannedRow] = []
     for person in persons:
-        person_groups: list[str | None] = list(groups[person]) or [None]
-        for group in person_groups:
+        # Main address first (stable): it is the row that carries person values.
+        person_groups: list[str | None] = sorted(
+            groups[person], key=lambda name: name != MAIN_ADDRESS_GROUP
+        ) or [None]
+        for group_index, group in enumerate(person_groups):
             values: dict[str, list[FieldObservation]] = {}
-            for obs in pack_obs + person_obs[person]:
-                values.setdefault(obs.column_key, []).append(obs)
+            if group_index == 0:
+                for obs in pack_obs + person_obs[person]:
+                    values.setdefault(obs.column_key, []).append(obs)
             for obs in address_obs[person]:
                 if obs.address_group is None and group is not None:
                     continue

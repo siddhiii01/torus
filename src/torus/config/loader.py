@@ -22,13 +22,15 @@ from torus.config.schemas import (
     TorusConfig,
 )
 from torus.core.errors import ConfigError
+from torus.core.remote_llm import RemoteLlm, load_remote_llm
 
 _ENV_CONFIG_DIR = "TORUS_CONFIG_DIR"
 
 _PIPELINE_FILE = "pipeline.yaml"
 _READERS_FILE = "readers.yaml"
 _PAGE_TYPES_FILE = "page_types.yaml"
-_LOCAL_FILE = "local.yaml"
+# Prefer local.yaml when both spellings exist; local.yml remains supported.
+_LOCAL_FILES = ("local.yaml", "local.yml")
 _TEMPLATES_DIR = "templates"
 _FAMILIES_DIR = "families"
 
@@ -154,22 +156,72 @@ def _load_local_overrides(path: Path) -> LocalOverrides | None:
 def _apply_local_overrides(
     readers: ReadersConfig, overrides: LocalOverrides | None
 ) -> ReadersConfig:
-    if overrides is None or not overrides.readers:
+    if overrides is None or (not overrides.readers and not overrides.reader_models):
         return readers
-    unknown = sorted(set(overrides.readers) - {r.name for r in readers.readers})
+    override_names = set(overrides.readers) | set(overrides.reader_models)
+    unknown = sorted(override_names - {r.name for r in readers.readers})
     if unknown:
         raise ConfigError(
             "local.yaml references unknown readers: " + ", ".join(unknown)
         )
     updated: list[ReaderSpec] = []
     for reader in readers.readers:
+        changes: dict[str, bool | str] = {}
         if reader.name in overrides.readers:
-            updated.append(
-                reader.model_copy(update={"enabled": overrides.readers[reader.name]})
-            )
-        else:
-            updated.append(reader)
+            changes["enabled"] = overrides.readers[reader.name]
+        if reader.name in overrides.reader_models:
+            model = overrides.reader_models[reader.name]
+            changes["model"] = model
+            changes["version"] = f"{reader.version or '0'}+{model}"
+        updated.append(reader.model_copy(update=changes) if changes else reader)
     return ReadersConfig(readers=updated)
+
+
+def _apply_local_pipeline_overrides(
+    pipeline: PipelineConfig, overrides: LocalOverrides | None
+) -> PipelineConfig:
+    if overrides is None:
+        return pipeline
+    if overrides.max_pages is not None:
+        ingest = pipeline.ingest.model_copy(update={"max_pages": overrides.max_pages})
+        pipeline = pipeline.model_copy(update={"ingest": ingest})
+    if overrides.vision_localization is None:
+        return pipeline
+    localization = pipeline.layout.vision_localization.model_copy(
+        update={"enabled": overrides.vision_localization}
+    )
+    layout = pipeline.layout.model_copy(update={"vision_localization": localization})
+    return pipeline.model_copy(update={"layout": layout})
+
+
+def _apply_remote_llm(
+    pipeline: PipelineConfig, readers: ReadersConfig, remote: RemoteLlm | None
+) -> tuple[PipelineConfig, ReadersConfig]:
+    """Point every Gemma stage at the remote model, so results record its name."""
+    if remote is None:
+        return pipeline, readers
+    vlm = pipeline.classify.vlm.model_copy(update={"model": remote.model})
+    pipeline = pipeline.model_copy(
+        update={
+            "classify": pipeline.classify.model_copy(update={"vlm": vlm}),
+            "mapping": pipeline.mapping.model_copy(update={"model": remote.model}),
+        }
+    )
+    updated = [
+        reader.model_copy(
+            update={
+                "model": remote.model,
+                "version": f"{(reader.version or '0').split('+')[0]}+{remote.model}",
+                # The model runs elsewhere, so this machine's size is irrelevant.
+                "min_ram_gb": 0.0,
+                "min_vram_gb": 0.0,
+            }
+        )
+        if reader.family == "general_vlm"
+        else reader
+        for reader in readers.readers
+    ]
+    return pipeline, ReadersConfig(readers=updated)
 
 
 def _cross_check(
@@ -234,8 +286,13 @@ def load_config(config_dir: Path | str | None = None) -> TorusConfig:
     page_types = load_page_types(root / _PAGE_TYPES_FILE)
     templates = _load_templates(root / _TEMPLATES_DIR)
 
-    overrides = _load_local_overrides(root / _LOCAL_FILE)
+    local_path = next(
+        (root / name for name in _LOCAL_FILES if (root / name).is_file()), None
+    )
+    overrides = _load_local_overrides(local_path) if local_path is not None else None
     readers = _apply_local_overrides(readers, overrides)
+    pipeline = _apply_local_pipeline_overrides(pipeline, overrides)
+    pipeline, readers = _apply_remote_llm(pipeline, readers, load_remote_llm())
     _cross_check(page_types, templates)
 
     config_hash = compute_config_hash(pipeline, readers, page_types, templates)

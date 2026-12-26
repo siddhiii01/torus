@@ -122,6 +122,22 @@ def test_normalize_and_cue_match() -> None:
     assert score == pytest.approx(2 / 3)
 
 
+def test_cue_match_uses_short_token_window_and_seventy_five_percent() -> None:
+    assert cue_match_score("application the form", ["application form"]) == 1.0
+    assert (
+        cue_match_score(
+            "application unrelated unrelated form", ["application form"]
+        )
+        == 0.0
+    )
+    assert (
+        cue_match_score(
+            "application form unrelated applicant", ["application form applicant"]
+        )
+        == 1.0
+    )
+
+
 def test_parse_vlm_response_accepts_fenced_json() -> None:
     allowed = frozenset({"checklist", "other"})
     page_type, conf = parse_vlm_response(

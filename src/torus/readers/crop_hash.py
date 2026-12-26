@@ -5,17 +5,13 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from torus.core.crop import CropSpec
 from torus.core.models import BBox, ReadHint, Region
 
 
 def pixel_box(size: tuple[int, int], bbox: BBox) -> tuple[int, int, int, int]:
     """Pixel box (x0, y0, x1, y1) for a normalised bbox; at least 1 px wide/high."""
-    width, height = int(size[0]), int(size[1])
-    x0 = max(0, min(width, int(bbox.x0 * width)))
-    y0 = max(0, min(height, int(bbox.y0 * height)))
-    x1 = max(x0 + 1, min(width, int(bbox.x1 * width)))
-    y1 = max(y0 + 1, min(height, int(bbox.y1 * height)))
-    return x0, y0, x1, y1
+    return CropSpec.from_bbox(image_size=size, bbox=bbox).pixel_box
 
 
 def crop_image(image: Any, bbox: BBox) -> Any:
@@ -29,7 +25,7 @@ def crop_image(image: Any, bbox: BBox) -> Any:
         return image
     if int(size[0]) <= 0 or int(size[1]) <= 0:
         return image
-    return crop(pixel_box((int(size[0]), int(size[1])), bbox))
+    return CropSpec.from_image(image, bbox).crop(image)
 
 
 def hash_crop_bytes(image: Any) -> str:

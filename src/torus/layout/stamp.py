@@ -18,6 +18,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from torus.config.schemas import LayoutClassicConfig, LayoutStampConfig
+from torus.core.crop import CropSpec
 from torus.core.models import BBox, Region
 from torus.core.types import RegionKind
 from torus.layout.classic import detect_classic_regions
@@ -347,8 +348,4 @@ def _signature_ink_mask(gray: GrayU8, cfg: LayoutStampConfig) -> GrayU8:
 
 
 def _norm_to_pixel(bbox: BBox, width: int, height: int) -> PixelBox:
-    x0 = max(0, min(width - 1, int(round(bbox.x0 * width))))
-    y0 = max(0, min(height - 1, int(round(bbox.y0 * height))))
-    x1 = max(x0 + 1, min(width, int(round(bbox.x1 * width))))
-    y1 = max(y0 + 1, min(height, int(round(bbox.y1 * height))))
-    return x0, y0, x1, y1
+    return CropSpec.from_bbox(image_size=(width, height), bbox=bbox).pixel_box

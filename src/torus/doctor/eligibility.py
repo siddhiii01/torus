@@ -11,6 +11,8 @@ from torus.doctor.extras import ExtraStatus, family_extra_installed
 from torus.doctor.hardware import HardwareInfo
 from torus.doctor.weights import weights_present
 
+_SERVER_MODEL_FAMILIES = frozenset({"document_vlm", "general_vlm"})
+
 
 class ReaderStatus(StrEnum):
     """Labels printed by ``torus doctor`` (see docs/SETUP.md §4)."""
@@ -93,10 +95,13 @@ def assess_reader(
     if not extra_ok and extra_reason:
         reasons.append(extra_reason)
 
+    has_weights = reader.family in _SERVER_MODEL_FAMILIES or weights_present(
+        reader.model, root=model_root
+    )
     if not hw_ok or not extra_ok:
         status = ReaderStatus.NOT_SUPPORTED
         out_reasons = tuple(reasons)
-    elif not weights_present(reader.model, root=model_root):
+    elif not has_weights:
         status = ReaderStatus.CAN_RUN_WEIGHTS_MISSING
         if model_root is None and reader.model and not Path(reader.model).is_absolute():
             out_reasons = (

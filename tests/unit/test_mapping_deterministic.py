@@ -58,12 +58,14 @@ def _obs(
     status: FieldStatus = FieldStatus.CONFIRMED,
     conf: float = 0.9,
     results: list[ValidationResult] | None = None,
+    pdf_label: str | None = None,
 ) -> FieldObservation:
     return FieldObservation(
         column_key=column,
         region_id=rid,
         page_index=0,
         bbox=BBox(x0=0.1, y0=0.1, x1=0.3, y1=0.2),
+        pdf_label=pdf_label,
         text=text,
         confidence=conf,
         status=status,
@@ -73,7 +75,9 @@ def _obs(
 
 
 def test_anchored_validated_single_value_fills_directly() -> None:
-    fv = decide_direct(_spec("c", ["v"]), [_obs(results=[_ok("v")])])
+    fv = decide_direct(
+        _spec("c", ["v"]), [_obs(results=[_ok("v")], pdf_label="Full Name")]
+    )
     assert fv is not None
     assert (fv.value, fv.status, fv.confidence, fv.reason) == (
         "v1",
@@ -82,6 +86,7 @@ def test_anchored_validated_single_value_fills_directly() -> None:
         None,
     )
     assert [e.region_id for e in fv.evidence] == ["r1"]
+    assert [e.pdf_label for e in fv.evidence] == ["Full Name"]
 
 
 def test_agreeing_regions_fill_directly_with_weakest_status() -> None:

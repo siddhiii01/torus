@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from torus.config.schemas import LayoutConfig
 from torus.core.errors import ImageNotLoadedError, LayoutError
 from torus.core.models import Page, Region
-from torus.core.types import RegionKind
 from torus.layout.checkbox import (
     detect_checkbox_regions,
     merge_checkboxes_into_regions,
@@ -221,7 +220,3 @@ def _merge_regions(
             continue
         merged.append(cand)
     return merged
-
-
-def regions_by_kind(regions: list[Region], kind: RegionKind) -> list[Region]:
-    return [r for r in regions if r.kind == kind]

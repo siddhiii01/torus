@@ -115,6 +115,54 @@ def apply_blank_detect(
     return result
 
 
+def looks_empty(
+    image: Image.Image,
+    config: BlankDetectConfig | None = None,
+) -> bool:
+    """Second opinion for a page the classifier already called blank.
+
+    ``detect_blank`` counts scanner specks as content, so it misses most scanned
+    empty pages. Letters stand side by side; specks do not. This check is looser
+    and is never enough on its own to skip a page.
+    """
+    cfg = config if config is not None else BlankDetectConfig()
+    if not cfg.enabled:
+        return False
+    gray = _to_gray(image)
+    if gray.size == 0:
+        return False
+    height, width = gray.shape[:2]
+    dy = int(cfg.second_opinion_margin * height)
+    dx = int(cfg.second_opinion_margin * width)
+    # A fixed step from the paper colour: Otsu would call paper noise ink here.
+    limit = float(np.median(gray)) - cfg.second_opinion_contrast
+    inner = gray[dy : height - dy, dx : width - dx]
+    mask = (inner < limit).astype(np.uint8)
+    if float(mask.mean()) > cfg.max_ink_density:
+        return False
+    count, _labels, stats, centres = cv2.connectedComponentsWithStats(
+        mask, connectivity=8
+    )
+    if count <= 1:
+        return True
+    min_height = cfg.min_component_height_ratio * height
+    keep = (stats[1:, cv2.CC_STAT_AREA] >= cfg.min_component_area) & (
+        (stats[1:, cv2.CC_STAT_HEIGHT] >= min_height)
+        | (stats[1:, cv2.CC_STAT_WIDTH] >= 2 * min_height)
+    )
+    marks = centres[1:][keep]
+    text_like = 0
+    for x, y in marks:
+        beside = (np.abs(marks[:, 1] - y) < 1.5 * min_height) & (
+            np.abs(marks[:, 0] - x) < 0.03 * width
+        )
+        # The mark itself plus two neighbours on the same line.
+        text_like += int(np.count_nonzero(beside) >= 3)
+        if text_like > cfg.second_opinion_max_text_marks:
+            return False
+    return True
+
+
 def flag_blank_pages(
     document: Document,
     config: BlankDetectConfig | None = None,

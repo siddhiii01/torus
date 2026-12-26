@@ -69,7 +69,14 @@ def decide_direct(
         status=status,
         confidence=min(c.confidence for c in candidates),
         evidence=[
-            Evidence(region_id=c.region_id, page_index=c.page_index, bbox=c.bbox)
+            Evidence(
+                region_id=c.region_id,
+                page_index=c.page_index,
+                bbox=c.bbox,
+                pdf_label=c.pdf_label,
+                localization_method=c.localization_method,
+                section_id=c.section_id,
+            )
             for c in candidates
         ],
         validator_results=results,

@@ -18,16 +18,12 @@ dependencies = [
     "pillow==12.3.0",
     "pydantic==2.14.3",
     "pymupdf==1.28.2",
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.2",
 ]
 
 [project.optional-dependencies]
-# Install the matching CUDA/CPU build of torch (and paddle) for your driver
+# Install the matching CUDA/CPU build of torch for your driver
 # before these extras when using a GPU. See docs/SETUP.md.
-paddle = [
-    "paddleocr==3.3.2",
-    "paddlepaddle==3.2.1",
-]
 doctr = [
     "python-doctr==1.1.0",
     "torch==2.14.1",
@@ -140,8 +136,6 @@ strict = true
 module = [
     "cv2",
     "fitz",
-    "paddleocr.*",
-    "paddle.*",
     "torch.*",
     "transformers.*",
     "doctr.*",

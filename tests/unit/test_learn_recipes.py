@@ -11,7 +11,7 @@ from torus.learn.dataset import LearnError
 from torus.learn.recipe import load_recipe, load_recipes
 
 TRAIN_DIR = Path(__file__).resolve().parents[2] / "config" / "train"
-EXPECTED = {"char_cell", "trocr", "parseq", "vlm_lora_doc", "vlm_lora_qwen3vl"}
+EXPECTED = {"char_cell", "trocr", "parseq"}
 
 
 def test_all_recipes_load() -> None:

@@ -70,7 +70,6 @@ def _reader(
 
 def _extras(**installed: bool) -> dict[str, ExtraStatus]:
     base = {
-        "paddle": ExtraStatus("paddle", False, ("paddle", "paddleocr")),
         "doctr": ExtraStatus("doctr", False, ("doctr",)),
         "vlm": ExtraStatus("vlm", False, ("torch", "transformers")),
         "train": ExtraStatus("train", False, ("accelerate",)),
@@ -95,8 +94,8 @@ def test_probe_hardware_returns_basic_fields() -> None:
 
 def test_detect_extras_keys_match_pyproject() -> None:
     extras = detect_extras()
-    assert set(extras) >= {"paddle", "doctr", "vlm", "train", "review"}
-    # Base install: pydantic is present; paddle markers usually are not.
+    assert set(extras) >= {"doctr", "vlm", "train", "review"}
+    # Base install: pydantic is present; doctr markers usually are not.
     assert module_available("pydantic") is True
 
 
@@ -111,13 +110,13 @@ def test_weights_present_none_and_paths(tmp_path: Path) -> None:
     assert weights_present(str(abs_file), root=None) is True
 
 
-def test_family_extra_stub_ok_paddle_requires() -> None:
-    extras = _extras(paddle=False)
+def test_family_extra_stub_ok_doctr_requires() -> None:
+    extras = _extras(doctr=False)
     assert family_extra_installed("stub", extras) == (True, None)
-    ok, reason = family_extra_installed("paddle", extras)
+    ok, reason = family_extra_installed("doctr", extras)
     assert ok is False
     assert reason is not None
-    assert "paddle" in reason
+    assert "doctr" in reason
 
 
 def test_assess_ready_stub() -> None:
@@ -175,22 +174,33 @@ def test_assess_weights_missing(tmp_path: Path) -> None:
     assert any("weights missing" in r for r in result.reasons)
 
 
-def test_assess_paddle_extra_missing_beats_weights() -> None:
+def test_assess_local_vision_model_tag_without_local_weights(tmp_path: Path) -> None:
     result = assess_reader(
-        _reader(family="paddle", model="w"),
+        _reader(family="general_vlm", model="gemma3:12b"),
         _hw(),
-        _extras(paddle=False),
+        _extras(),
+        model_root=tmp_path,
+    )
+    assert result.status is ReaderStatus.READY
+    assert result.reasons == ()
+
+
+def test_assess_doctr_extra_missing_beats_weights() -> None:
+    result = assess_reader(
+        _reader(family="doctr", model="w"),
+        _hw(),
+        _extras(doctr=False),
         model_root=Path("/nonexistent"),
     )
     assert result.status is ReaderStatus.NOT_SUPPORTED
     assert any("extra" in r for r in result.reasons)
 
 
-def test_assess_paddle_ready_when_extra_and_no_model() -> None:
+def test_assess_doctr_ready_when_extra_and_no_model() -> None:
     result = assess_reader(
-        _reader(family="paddle"),
+        _reader(family="doctr"),
         _hw(ram_gb=8.0),
-        _extras(paddle=True),
+        _extras(doctr=True),
     )
     assert result.status is ReaderStatus.READY
 
@@ -228,13 +238,13 @@ def _write_minimal_config(root: Path) -> None:
                         "device": "cpu",
                     },
                     {
-                        "name": "paddle_printed",
-                        "family": "paddle",
+                        "name": "doctr_printed",
+                        "family": "doctr",
                         "enabled": False,
                         "min_vram_gb": 0,
                         "min_ram_gb": 4,
                         "device": "cpu",
-                        "model": "paddle/ocr",
+                        "model": "doctr/ocr",
                     },
                 ]
             }
@@ -281,13 +291,13 @@ def test_run_doctor_and_format(tmp_path: Path) -> None:
     report = run_doctor(
         config_dir=cfg_dir,
         hardware=_hw(ram_gb=16.0),
-        extras=_extras(paddle=True),
+        extras=_extras(doctr=True),
         model_root=model_root,
     )
     assert len(report.readers) == 2
     by_name = {r.name: r for r in report.readers}
     assert by_name["stub_echo"].status is ReaderStatus.READY
-    assert by_name["paddle_printed"].status is ReaderStatus.CAN_RUN_WEIGHTS_MISSING
+    assert by_name["doctr_printed"].status is ReaderStatus.CAN_RUN_WEIGHTS_MISSING
 
     text = format_report(report)
     assert "Torus doctor" in text

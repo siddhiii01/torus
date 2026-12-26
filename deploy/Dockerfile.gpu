@@ -1,6 +1,6 @@
 # GPU image (NVIDIA). Build from the repo root:
 #   docker build -f deploy/Dockerfile.gpu -t torus:gpu .
-# Install the torch/paddle build that matches the host driver through EXTRAS and
+# Install the torch build that matches the host driver through EXTRAS and
 # TORCH_INDEX_URL (see docs/SETUP.md). Run with `--gpus all` or compose devices.
 FROM nvidia/cuda:12.6.2-cudnn-runtime-ubuntu24.04 AS build
 ARG EXTRAS=service,vlm

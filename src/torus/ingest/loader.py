@@ -54,6 +54,7 @@ def ingest(
         )
     else:
         pages = load_image_pages(source, source_format=source_format)
+        pages = pages[: thresholds.max_pages]
         embedded = []
 
     usable_count = sum(1 for item in embedded if item.usable)
@@ -71,7 +72,6 @@ def ingest(
 
     _log.info(
         "ingest_done",
-        file_hash=file_hash,
         page_count=len(pages),
         stage="ingest",
         status="ok",

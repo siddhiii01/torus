@@ -4,6 +4,7 @@ dpi: 300
 
 # Ingest: render dpi above; embedded-text usability (P2.1).
 ingest:
+  max_pages: null  # null = every page; set max_pages in local.yaml to limit
   embedded_text_min_chars: 25
   embedded_text_max_nonprintable_ratio: 0.02
   embedded_text_max_order_violation_ratio: 0.25
@@ -29,6 +30,8 @@ preprocess:
   # Fax-like / faded repair (P2.4). Steps run denoise → contrast → thicken.
   quality_repair:
     enabled: true
+    scan_edge:  # black scanner borders
+      enabled: true
     denoise:
       enabled: true
       h: 8.0
@@ -38,9 +41,17 @@ preprocess:
       enabled: true
       clip_limit: 2.0
       tile_grid_size: 8
+      only_if_ink_lighter_than: 90  # dark ink only gains paper noise
     stroke_thicken:
       enabled: true
       kernel_size: 2
+      only_if_stroke_below: 1.5  # thick strokes would close up
+  # Erase character-box walls before the vision model transcribes the page.
+  comb_lines:
+    enabled: true
+  # Then darken the ink and whiten the paper on that same copy.
+  levels:
+    enabled: true
   # Blank / near-blank detection (P2.5). Pages are flagged, never dropped.
   blank_detect:
     enabled: true
@@ -62,7 +73,7 @@ preprocess:
     target_min_side_px: 1600
     low_quality_threshold: 0.4
 
-# Page-type classification (P3.2). strategy: vlm | trained | vote.
+# Page-type classification (P3.2), used for person/row context and field routing.
 # VLM calls only the local server in TORUS_LLM_URL. Trained weights live
 # under TORUS_MODEL_DIR (never in the repo). Missing models are skipped.
 classify:
@@ -71,11 +82,11 @@ classify:
   fallback_page_type: other
   vlm:
     enabled: true
-    model: null
+    model: gemma4:26b
     endpoint_env: TORUS_LLM_URL
     path: /api/chat
     temperature: 0.0
-    timeout_s: 60.0
+    timeout_s: 14400.0
     min_vram_gb: 4.0
     min_ram_gb: 8.0
   trained:
@@ -85,16 +96,16 @@ classify:
     agree_boost: 0.1
     disagree_penalty: 0.15
 
-# Field mapper (P8.3): local Qwen3 LLM on the server in TORUS_LLM_URL. Off until
+# Field mapper (P8.3): local LLM on the server in TORUS_LLM_URL. Off until
 # a model tag is set and the bake-off says it helps. Temperature is fixed at 0.
 mapping:
-  enabled: false
-  model: null
+  enabled: true
+  model: gemma4:26b
   endpoint_env: TORUS_LLM_URL
   path: /api/chat
   temperature: 0.0
   seed: 0
-  timeout_s: 120.0
+  timeout_s: 14400.0
   min_vram_gb: 6.0
   min_ram_gb: 8.0
 
@@ -105,6 +116,9 @@ mapping:
 output:
   overwrite_existing: false
   write_statuses: [confirmed, likely, needs_review]
+  # Show what is written on the page even when it fails a check ("APPLIED FOR" as
+  # PAN); it stays needs_review. false = review sheet only.
+  write_invalid: true
   data_start_row: null
   evidence_sheet: torus_evidence
   colors:
@@ -133,11 +147,27 @@ layout:
   anchor:
     enabled: true
     embedding_min: 0.72
+    word_fuzzy_min: 0.88
+    word_confusion_map:
+      "0": ["o"]
+      "1": ["i", "l"]
+    max_word_label_candidates: 3
     row_y_overlap_min: 0.35
     below_x_overlap_min: 0.2
     max_right_gap: 0.45
     max_below_gap: 0.25
     prefer: [right, same_row, below]
+  # Optional page-level VLM localization fallback; enable after a one-page test.
+  vision_localization:
+    enabled: false
+    reader_name: local_vlm
+    candidate_padding_fraction: 0.04
+    # transcribe: read overlapping page pieces, match labels in code (best for
+    # models that shrink images, such as Gemma 3). boxes: model draws boxes.
+    mode: transcribe
+    tile_rows: 3
+    tile_cols: 2
+    tile_overlap: 0.2
   # Comb / character boxes (P4.3): detect equal-pitch grids, inpaint rulings
   # without cutting crossing strokes, split into per-character cells.
   comb:
@@ -205,14 +235,9 @@ voting:
 # tier first, re-voting after each. Unavailable readers are skipped. What is
 # still unresolved after the last tier goes to review.
 escalation:
-  enabled: true
-  max_extra_reads: 24
-  tiers:
-    - readers: [qwen3_vl_4b]
-      crop_margins: [0.1]
-    - readers: [qwen3_vl_8b, paddleocr_vl]
-      crop_margins: [0.1, 0.25]
-      variants: [contrast, thicken]
+  enabled: false
+  max_extra_reads: 4
+  tiers: []
 
 regression:
   # Absolute accuracy drop allowed per column before eval diff fails.

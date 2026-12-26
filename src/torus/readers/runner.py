@@ -305,9 +305,12 @@ class ReaderRunner:
         def _call() -> Reading:
             return reader.read(image, region, hint)
 
+        timeout_s = getattr(reader, "timeout_s", self._timeout_s)
+        if not isinstance(timeout_s, (int, float)):
+            timeout_s = self._timeout_s
         t0 = time.perf_counter()
         try:
-            reading = run_with_timeout(_call, timeout_s=self._timeout_s)
+            reading = run_with_timeout(_call, timeout_s=float(timeout_s))
         except TimeoutError as exc:
             elapsed = (time.perf_counter() - t0) * 1000.0
             log.info(

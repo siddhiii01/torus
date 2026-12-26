@@ -193,6 +193,7 @@ def test_extraction_result() -> None:
     )
     assert result.rows[0]["pin"].column_key == "pin"
     assert result.config_hash == "deadbeef"
+    assert ExtractionResult.model_config["protected_namespaces"] == ()
 
 
 def test_validation_context_and_page_type_prediction() -> None:

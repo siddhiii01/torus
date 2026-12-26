@@ -17,7 +17,7 @@ def load_pdf_pages(
     dpi: int,
     ingest_config: IngestConfig,
 ) -> tuple[list[Page], list[PageEmbeddedText]]:
-    """Render every PDF page and assess embedded text usability.
+    """Render PDF pages (up to ``max_pages``) and assess embedded text usability.
 
     Blank pages are kept. Password-protected PDFs raise :class:`IngestError`.
     """
@@ -35,12 +35,15 @@ def load_pdf_pages(
 
         pages: list[Page] = []
         embedded: list[PageEmbeddedText] = []
-        for index in range(int(doc.page_count)):
+        page_count = int(doc.page_count)
+        if ingest_config.max_pages is not None:
+            page_count = min(page_count, ingest_config.max_pages)
+        for index in range(page_count):
             pdf_page = doc[index]
             image = _render_page(pdf_page, dpi=dpi, pymupdf=pymupdf)
             width, height = image.size
             page = Page(index=index, width=width, height=height)
-            page.bind_image(image)
+            page.bind_image(image, source_image_version=f"pdf_render_{dpi}dpi_rgb")
             pages.append(page)
             embedded.append(assess_pdf_page_text(pdf_page, index, ingest_config))
         return pages, embedded
@@ -53,7 +56,36 @@ def _render_page(pdf_page: Any, *, dpi: int, pymupdf: Any) -> Any:
     from PIL import Image
 
     try:
-        pix = pdf_page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
+        scan_dpi = _low_scan_dpi(pdf_page, dpi)
+        pix = pdf_page.get_pixmap(
+            dpi=scan_dpi or dpi, colorspace=pymupdf.csRGB, alpha=False
+        )
     except Exception as exc:  # noqa: BLE001
         raise IngestError("failed to render PDF page") from exc
-    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    if scan_dpi is None:
+        return image
+    # The renderer enlarges pixels as blocks; resampling keeps strokes smooth.
+    size = (
+        round(pdf_page.rect.width * dpi / 72),
+        round(pdf_page.rect.height * dpi / 72),
+    )
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def _low_scan_dpi(pdf_page: Any, dpi: int) -> int | None:
+    """Resolution of a page that is only one scan coarser than ``dpi``, else None."""
+    images = pdf_page.get_image_info()
+    if len(images) != 1:
+        return None
+    x0, y0, x1, y1 = images[0]["bbox"]
+    page = pdf_page.rect
+    if (x1 - x0) * (y1 - y0) < 0.9 * page.width * page.height:
+        return None
+    # Real text or drawings on top need the full resolution (type 3 = hidden OCR).
+    if any(span["type"] != 3 for span in pdf_page.get_texttrace()):
+        return None
+    if pdf_page.get_drawings():
+        return None
+    scan_dpi = round(72 * images[0]["width"] / (x1 - x0))
+    return scan_dpi if 50 <= scan_dpi < dpi * 0.95 else None

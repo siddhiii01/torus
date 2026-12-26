@@ -9,9 +9,9 @@ docker build -f deploy/Dockerfile.cpu -t torus:cpu .
 docker build -f deploy/Dockerfile.gpu -t torus:gpu .      # NVIDIA hosts
 ```
 
-Optional model stacks: `--build-arg EXTRAS=service,paddle,doctr` (CPU) or
+Optional model stacks: `--build-arg EXTRAS=service,doctr` (CPU) or
 `EXTRAS=service,vlm` and `--build-arg TORCH_INDEX_URL=<wheel index>` (GPU).
-Match the torch/paddle build to the host driver (see `docs/SETUP.md`). Model
+Match the torch build to the host driver (see `docs/SETUP.md`). Model
 weights are never in the image: mount them at `/models` (`TORUS_MODEL_DIR`).
 
 The Dockerfiles have **not** been built in CI yet; do a trial build on the

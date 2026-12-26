@@ -122,3 +122,32 @@ def find_value_near_label(
         hits.sort(key=lambda r: _closeness(label_bbox, r.bbox, placement))
         return hits[0], placement
     return None
+
+
+def find_value_candidates_by_placement(
+    label_bbox: BBox,
+    candidates: Sequence[Region],
+    *,
+    config: LabelAnchorConfig | None = None,
+    exclude_ids: frozenset[str] | None = None,
+) -> dict[RelativePlacement, Region]:
+    """Return the closest qualifying region on each side of a label."""
+    cfg = config if config is not None else LabelAnchorConfig()
+    blocked = exclude_ids if exclude_ids is not None else frozenset()
+    value_kinds = frozenset(cfg.value_kinds)
+    usable = [
+        region
+        for region in candidates
+        if region.id not in blocked and region.kind.value in value_kinds
+    ]
+    found: dict[RelativePlacement, Region] = {}
+    for placement in RelativePlacement:
+        hits = [
+            region
+            for region in usable
+            if qualifies(label_bbox, region.bbox, placement, cfg)
+        ]
+        if hits:
+            hits.sort(key=lambda region: _closeness(label_bbox, region.bbox, placement))
+            found[placement] = hits[0]
+    return found

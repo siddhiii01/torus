@@ -10,6 +10,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 from openpyxl import Workbook, load_workbook
@@ -85,6 +86,16 @@ class _TruthReaders:
         )
 
 
+class _FakeLabelEmbedder:
+    model_id = "synthetic"
+
+    def embed(self, text: str) -> np.ndarray:
+        return np.asarray([1.0], dtype=np.float32)
+
+    def similarity(self, a: str, b: str) -> float:
+        return 0.0
+
+
 def _calibrator(readers: _TruthReaders) -> Calibrator:
     n = len(FEATURE_NAMES)
     model = LogisticModel(
@@ -122,13 +133,19 @@ def _onboard(tmp_path: Path, synonyms: dict[str, tuple[str, ...]]) -> TorusConfi
             critical=True,
             match="normalised",
             synonyms=[header, *synonyms[key]],
+            look_in=["application_form"],
         )
     path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
     return load_config(config_dir)
 
 
 def _run_page(
-    cfg: TorusConfig, page: SynthPage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cfg: TorusConfig,
+    page: SynthPage,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    page_type: str = "application_form",
 ) -> tuple[dict[str, str], Path]:
     page_path = tmp_path / "in" / "page.png"
     page_path.parent.mkdir()
@@ -145,8 +162,9 @@ def _run_page(
         config=cfg,
         template=template,
         readers=readers,
-        classifier=DisabledPageClassifier("other"),
+        classifier=DisabledPageClassifier(page_type),
         calibrator=_calibrator(readers),
+        label_embedder=_FakeLabelEmbedder(),
     )
     report = run_files([page_path], ctx)
     assert report.files_ok == 1 and report.files_failed == 0

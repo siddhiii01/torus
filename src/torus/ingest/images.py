@@ -28,10 +28,18 @@ def load_image_pages(path: Path, *, source_format: SourceFormat) -> list[Page]:
             pages: list[Page] = []
             for index, frame in enumerate(frames):
                 rgb = frame.convert("RGB")
-                upright, _transposed = apply_exif_orientation(rgb)
+                upright, transposed = apply_exif_orientation(rgb)
                 width, height = upright.size
                 page = Page(index=index, width=width, height=height)
-                page.bind_image(upright.copy())
+                page.bind_image(
+                    upright.copy(),
+                    source_image_version="raster_frame",
+                    transforms=(
+                        ("convert_mode:RGB", "exif_orientation")
+                        if transposed
+                        else ("convert_mode:RGB",)
+                    ),
+                )
                 pages.append(page)
     except IngestError:
         raise

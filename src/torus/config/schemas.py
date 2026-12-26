@@ -7,10 +7,18 @@ models through ``torus.config.load_config``; they never hard-code field lists.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
-from torus.core.models import ReaderCaps
+from torus.core.models import BBox, ReaderCaps
 from torus.core.types import Charset, FieldStatus, FieldType
 
 
@@ -137,10 +145,15 @@ class RegressionGates(BaseModel):
 
 
 class IngestConfig(BaseModel):
-    """PDF/image ingest knobs (embedded-text usability thresholds)."""
+    """PDF/image ingest knobs (page limit, embedded-text usability thresholds)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    max_pages: int | None = Field(
+        default=None,
+        ge=1,
+        description="Load only this many pages from the start of a file; null = all.",
+    )
     embedded_text_min_chars: int = Field(
         default=25,
         ge=0,
@@ -322,6 +335,12 @@ class ContrastNormConfig(BaseModel):
         le=32,
         description="CLAHE tile grid size (tiles per side).",
     )
+    only_if_ink_lighter_than: int | None = Field(
+        default=None,
+        ge=0,
+        le=255,
+        description="Skip pages whose median ink grey is darker; null = always run.",
+    )
 
 
 class StrokeThickenConfig(BaseModel):
@@ -336,6 +355,63 @@ class StrokeThickenConfig(BaseModel):
         le=5,
         description="Elliptical dilation kernel size in pixels.",
     )
+    only_if_stroke_below: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Skip pages with a larger mean stroke radius (px); null = always.",
+    )
+
+
+class CombLinesConfig(BaseModel):
+    """Removal of printed character-box rulings; sizes are shares of page width."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = True
+    ink_threshold: int = Field(default=150, ge=1, le=254)
+    min_pitch_ratio: float = Field(default=0.011, gt=0.0, le=0.2)
+    max_pitch_ratio: float = Field(default=0.03, gt=0.0, le=0.2)
+    min_cells: int = Field(default=4, ge=2)
+    min_group_cells: int = Field(
+        default=2,
+        ge=2,
+        description="Shorter groups, accepted only at the pitch of the page's combs.",
+    )
+    reconnect_px: int = Field(
+        default=7, ge=0, le=31, description="Largest cut in a pen stroke to close."
+    )
+    min_baseline_ink: float = Field(
+        default=0.95, gt=0.0, le=1.0, description="Ink share along the baseline."
+    )
+    wall_height_to_min_pitch: float = Field(default=0.8, gt=0.0, le=3.0)
+    wall_fill_min: float = Field(
+        default=0.75, gt=0.0, le=1.0, description="Ink share that makes a wall."
+    )
+    min_wall_share: float = Field(
+        default=0.8, gt=0.0, le=1.0, description="Share of expected walls present."
+    )
+
+
+class LevelsConfig(BaseModel):
+    """Darken ink and whiten paper; limits are shares of the ink-to-paper range."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = False
+    black_point: float = Field(default=0.13, ge=0.0, lt=0.5)
+    white_point: float = Field(default=0.75, ge=0.5, le=1.0)
+
+
+class ScanEdgeConfig(BaseModel):
+    """Whiten solid black areas a scanner leaves at the page edge."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = False
+    max_gray: int = Field(default=60, ge=0, le=255)
+    min_thickness_ratio: float = Field(
+        default=0.01, gt=0.0, le=0.5, description="Share of the page width."
+    )
 
 
 class QualityRepairConfig(BaseModel):
@@ -347,7 +423,8 @@ class QualityRepairConfig(BaseModel):
         default=True,
         description="Master switch; when false no repair step runs.",
     )
-    # Order is fixed in code: denoise → contrast_norm → stroke_thicken.
+    # Order is fixed in code: scan_edge → denoise → contrast_norm → stroke_thicken.
+    scan_edge: ScanEdgeConfig = Field(default_factory=ScanEdgeConfig)
     denoise: DenoiseConfig = Field(default_factory=DenoiseConfig)
     contrast_norm: ContrastNormConfig = Field(default_factory=ContrastNormConfig)
     stroke_thicken: StrokeThickenConfig = Field(default_factory=StrokeThickenConfig)
@@ -359,6 +436,26 @@ class BlankDetectConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enabled: bool = True
+    second_opinion_margin: float = Field(
+        default=0.05,
+        ge=0.0,
+        lt=0.5,
+        description="Page border (scanner dirt) ignored by the second opinion.",
+    )
+    second_opinion_contrast: int = Field(
+        default=40,
+        ge=1,
+        le=255,
+        description="Grey levels darker than the paper before a mark is ink.",
+    )
+    second_opinion_max_text_marks: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "A page the classifier calls blank is skipped only when at most this "
+            "many marks sit side by side as letters do."
+        ),
+    )
     max_ink_density: float = Field(
         default=0.004,
         ge=0.0,
@@ -494,6 +591,8 @@ class PreprocessConfig(BaseModel):
     perspective: PerspectiveConfig = Field(default_factory=PerspectiveConfig)
     crop: CropConfig = Field(default_factory=CropConfig)
     quality_repair: QualityRepairConfig = Field(default_factory=QualityRepairConfig)
+    comb_lines: CombLinesConfig = Field(default_factory=CombLinesConfig)
+    levels: LevelsConfig = Field(default_factory=LevelsConfig)
     blank_detect: BlankDetectConfig = Field(default_factory=BlankDetectConfig)
     page_quality: PageQualityConfig = Field(default_factory=PageQualityConfig)
 
@@ -660,6 +759,17 @@ class LabelAnchorConfig(BaseModel):
     enabled: bool = True
     # Cosine similarity floor for embedding matches (char n-grams).
     embedding_min: float = Field(default=0.72, ge=0.0, le=1.0)
+    word_fuzzy_min: float = Field(
+        default=0.88,
+        ge=0.0,
+        le=1.0,
+        description="Minimum normalized similarity for OCR-word label matches.",
+    )
+    word_confusion_map: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Explicit character confusions permitted for fuzzy label matches.",
+    )
+    max_word_label_candidates: int = Field(default=3, ge=1, le=16)
     # Minimum vertical overlap ratio (intersection / min height) for same-row / right.
     row_y_overlap_min: float = Field(default=0.35, ge=0.0, le=1.0)
     # Minimum horizontal overlap ratio for "below" candidates.
@@ -691,6 +801,21 @@ class LabelAnchorConfig(BaseModel):
         for item in value:
             if not item:
                 msg = "entries must be non-empty strings"
+                raise ValueError(msg)
+        return value
+
+    @field_validator("word_confusion_map")
+    @classmethod
+    def _single_character_confusions(
+        cls, value: dict[str, list[str]]
+    ) -> dict[str, list[str]]:
+        for source, alternatives in value.items():
+            if (
+                len(source) != 1
+                or not alternatives
+                or any(len(alternative) != 1 for alternative in alternatives)
+            ):
+                msg = "word_confusion_map entries must map one character to characters"
                 raise ValueError(msg)
         return value
 
@@ -943,6 +1068,32 @@ class LayoutFamiliesConfig(BaseModel):
         return value
 
 
+class VisionLocalizationConfig(BaseModel):
+    """Optional page-level field localization using a local vision model."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = False
+    reader_name: str = Field(default="local_vlm", min_length=1)
+    candidate_padding_fraction: float = Field(
+        default=0.04,
+        ge=0.0,
+        le=0.5,
+        description="Relative padding for the candidate-selection compatibility path.",
+    )
+    mode: Literal["boxes", "transcribe"] = Field(
+        default="boxes",
+        description=(
+            "boxes: the model finds fields and draws boxes, then each box is read "
+            "again. transcribe: the model copies label/answer pairs from "
+            "overlapping page pieces and Torus matches the labels to fields."
+        ),
+    )
+    tile_rows: int = Field(default=3, ge=1, le=8)
+    tile_cols: int = Field(default=2, ge=1, le=8)
+    tile_overlap: float = Field(default=0.2, ge=0.0, le=0.5)
+
+
 class LayoutConfig(BaseModel):
     """Layout / field-location knobs (Phase 4)."""
 
@@ -952,6 +1103,9 @@ class LayoutConfig(BaseModel):
     classic: LayoutClassicConfig = Field(default_factory=LayoutClassicConfig)
     model: LayoutModelConfig = Field(default_factory=LayoutModelConfig)
     anchor: LabelAnchorConfig = Field(default_factory=LabelAnchorConfig)
+    vision_localization: VisionLocalizationConfig = Field(
+        default_factory=VisionLocalizationConfig
+    )
     comb: LayoutCombConfig = Field(default_factory=LayoutCombConfig)
     checkbox: LayoutCheckboxConfig = Field(default_factory=LayoutCheckboxConfig)
     table: LayoutTableConfig = Field(default_factory=LayoutTableConfig)
@@ -969,7 +1123,9 @@ class MappingConfig(BaseModel):
     enabled: bool = False
     model: str | None = Field(
         default=None,
-        description="Model id on the local server (a Qwen3 size, e.g. an Ollama tag).",
+        description=(
+            "Model id on the configured local server (for example an Ollama tag)."
+        ),
     )
     endpoint_env: str = Field(
         default="TORUS_LLM_URL",
@@ -1022,6 +1178,13 @@ class OutputConfig(BaseModel):
         description=(
             "Statuses whose value is written into the template cell. Others stay "
             "empty (and are still listed on the evidence sheet)."
+        ),
+    )
+    write_invalid: bool = Field(
+        default=True,
+        description=(
+            "When false, a value that failed a validator is left out of the "
+            "client columns and only listed on the review and evidence sheets."
         ),
     )
     data_start_row: int | None = Field(
@@ -1516,6 +1679,10 @@ class OutputFormat(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    not_found_text: str | None = Field(
+        default=None,
+        description="Shown in the cell when the value is not in the document.",
+    )
     date_format: str = Field(
         default="%Y-%m-%d",
         description="strftime pattern for date columns.",
@@ -1594,16 +1761,46 @@ class FieldSpec(BaseModel):
     )
     synonyms: list[str] = Field(
         default_factory=list,
+        validation_alias=AliasChoices("synonyms", "pdf_labels"),
         description=(
             "Alternate printed label texts (any language/script) used by "
             "label anchoring (P4.2). Matched after normalisation; embeddings "
             "cover near-misses."
         ),
     )
+    labels_in_order: bool = Field(
+        default=False,
+        description=(
+            "The synonyms are in order of preference: a value printed under a "
+            "later label is used only when no earlier label has one."
+        ),
+    )
+    position_prior: BBox | None = Field(
+        default=None,
+        description=(
+            "Optional template-specific normalized location prior; used only to "
+            "rank candidate labels, never as a box prediction."
+        ),
+    )
     output: OutputFormat = Field(
         default_factory=OutputFormat,
         description="Output presentation (date format, name case) for P7.5.",
     )
+    needs_digit: bool = Field(
+        default=False,
+        description=(
+            "An answer always contains a digit (ID numbers). A reading without one "
+            "gives way to a reading that has one."
+        ),
+    )
+    derived: Literal["page_count", "evidence_page"] | None = Field(
+        default=None,
+        description=(
+            "Computed, not read: the file's page count, or the page on which "
+            "``derived_from`` was found."
+        ),
+    )
+    derived_from: str | None = None
     passthrough: bool = Field(
         default=False,
         description="True for ops/system columns the engine must not fill (P8.1).",
@@ -1667,6 +1864,31 @@ class TemplateConfig(BaseModel):
         default=None,
         description="Eval row alignment; when null, rows align by index.",
     )
+    one_person_unless_named: bool = Field(
+        default=False,
+        description=(
+            "Keep a file on one person's row unless page text names a role such as "
+            "co-applicant. Without text, a repeated form page is not a new person."
+        ),
+    )
+    secondary_sections: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Words in a section heading that mean another person or place. Values "
+            "there go to the review note when another section has the field."
+        ),
+    )
+    address_row_sections: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Words in a section heading whose address block gets its own row, when "
+            "the block is clearly read (two or more differently labelled columns)."
+        ),
+    )
+    repeat_on_address_rows: list[str] = Field(
+        default_factory=list,
+        description="Person columns repeated on each extra address row.",
+    )
     address_split: list[AddressSplit] = Field(
         default_factory=list,
         description="Address line groups a long address is re-flowed across.",
@@ -1687,6 +1909,19 @@ class TemplateConfig(BaseModel):
                     f"field keys: {', '.join(unknown)}"
                 )
                 raise ValueError(msg)
+        unknown = [k for k in self.repeat_on_address_rows if k not in key_set]
+        unknown += [
+            f.key
+            for f in self.fields
+            if (f.derived == "evidence_page" and f.derived_from is None)
+            or (f.derived_from is not None and f.derived_from not in key_set)
+        ]
+        if unknown:
+            msg = (
+                f"template {self.id!r} repeat_on_address_rows / derived_from: "
+                f"bad field reference: {', '.join(unknown)}"
+            )
+            raise ValueError(msg)
         for spec in self.fields:
             if spec.duplicate_of is None:
                 continue
@@ -1740,6 +1975,27 @@ class LocalOverrides(BaseModel):
         default_factory=dict,
         description="Map of reader name → enabled flag.",
     )
+    reader_models: dict[str, str] = Field(
+        default_factory=dict,
+        description="Map of local-server reader name → model tag.",
+    )
+    vision_localization: bool | None = Field(
+        default=None,
+        description="Enable or disable the optional vision field-localization stage.",
+    )
+    max_pages: int | None = Field(
+        default=None,
+        ge=1,
+        description="Load only this many pages from the start of each file.",
+    )
+
+    @field_validator("reader_models")
+    @classmethod
+    def _reader_model_tags_not_blank(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(not name.strip() or not model.strip() for name, model in value.items()):
+            msg = "reader model override names and model tags must not be blank"
+            raise ValueError(msg)
+        return value
 
 
 class TorusConfig(BaseModel):

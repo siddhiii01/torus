@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from torus.config.schemas import FieldSpec, FormFamilySpec, LabelAnchorConfig
-from torus.core.models import LabelAnchor, Reading, Region
+from torus.core.models import BBox, FieldLocalization, LabelAnchor, Reading, Region
 from torus.core.protocols import Reader
 from torus.core.types import RegionKind
-from torus.layout.embed import CharNgramEmbedder, LabelEmbedder
+from torus.layout.embed import LabelEmbedder
 from torus.layout.family import anchor_config_for_field, label_center_bonus
 from torus.layout.match import LabelFieldMatch, LabelMatchKind, match_label_to_fields
-from torus.layout.relative import RelativePlacement, find_value_near_label
+from torus.layout.relative import (
+    RelativePlacement,
+    find_value_candidates_by_placement,
+    find_value_near_label,
+)
+
+
+class SideValueCandidate(BaseModel):
+    """Closest detected value region for one label-relative placement."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    placement: RelativePlacement
+    region: Region
 
 
 class AnchoredField(BaseModel):
@@ -22,10 +35,52 @@ class AnchoredField(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     field_key: str = Field(min_length=1)
-    match: LabelFieldMatch
+    match: LabelFieldMatch | None = None
     label_region: Region
     value_region: Region
     placement: RelativePlacement
+    side_candidates: list[SideValueCandidate] = Field(default_factory=list)
+    localization_method: str = "label_anchor"
+    localization: FieldLocalization | None = None
+
+
+def anchored_from_localization(
+    localization: FieldLocalization,
+    *,
+    occurrence_index: int = 0,
+) -> AnchoredField:
+    """Adapt a validated model location to the existing crop-reading path."""
+    label_anchor = LabelAnchor(
+        text=localization.field_label,
+        bbox=localization.label_bbox,
+    )
+    prefix = (
+        f"localizer:{localization.page_index}:{localization.field_key}:"
+        f"{occurrence_index}"
+    )
+    label_region = Region(
+        id=f"{prefix}:label",
+        page_index=localization.page_index,
+        bbox=localization.label_bbox,
+        kind=RegionKind.TEXT_LINE,
+        label_anchor=label_anchor,
+    )
+    value_region = Region(
+        id=f"{prefix}:value",
+        page_index=localization.page_index,
+        bbox=localization.value_bbox,
+        kind=RegionKind.FIELD_VALUE,
+        label_anchor=label_anchor,
+    )
+    return AnchoredField(
+        field_key=localization.field_key,
+        match=None,
+        label_region=label_region,
+        value_region=value_region,
+        placement=RelativePlacement.SAME_ROW,
+        localization_method=localization.method,
+        localization=localization,
+    )
 
 
 def read_region_texts(
@@ -65,6 +120,7 @@ def anchor_fields(
     embedder: LabelEmbedder | None = None,
     family_hint: FormFamilySpec | None = None,
     family_match_tolerance: float = 0.08,
+    on_label_match: Callable[[Region, LabelFieldMatch | None], None] | None = None,
 ) -> list[AnchoredField]:
     """Match labelled regions to field specs and attach nearby value regions.
 
@@ -78,7 +134,6 @@ def anchor_fields(
     if not cfg.enabled:
         return []
 
-    backend = embedder if embedder is not None else CharNgramEmbedder()
     label_kinds = frozenset(cfg.label_kinds)
     # Only non-passthrough / non-duplicate columns are anchored.
     target_fields = [f for f in fields if not f.passthrough and f.duplicate_of is None]
@@ -96,9 +151,11 @@ def anchor_fields(
         hit = match_label_to_fields(
             text,
             target_fields,
-            embedder=backend,
+            embedder=embedder,
             embedding_min=cfg.embedding_min,
         )
+        if on_label_match is not None:
+            on_label_match(region, hit)
         if hit is None:
             continue
         candidates.append((region, hit))
@@ -118,21 +175,38 @@ def anchor_fields(
         )
     )
 
-    used_fields: set[str] = set()
     used_labels: set[str] = set()
+    recognized_label_ids = {region.id for region, _ in candidates}
     anchored: list[AnchoredField] = []
 
     for label_region, match in candidates:
-        if match.field_key in used_fields or label_region.id in used_labels:
+        # A field can appear more than once on a page (for example, in
+        # separate address blocks). Consume label/value regions, not field
+        # keys, so each physical occurrence can be read independently.
+        if label_region.id in used_labels:
             continue
-        exclude = frozenset(used_labels) | {label_region.id}
+        exclude = frozenset(used_labels | recognized_label_ids)
         field_cfg = anchor_config_for_field(cfg, family_hint, match.field_key)
+        side_regions = find_value_candidates_by_placement(
+            label_region.bbox,
+            regions,
+            config=field_cfg,
+            exclude_ids=exclude,
+        )
         found = find_value_near_label(
             label_region.bbox,
             regions,
             config=field_cfg,
             exclude_ids=exclude,
         )
+        if found is None:
+            found = _fallback_value_crop(
+                label_region,
+                regions,
+                label_texts,
+                boundary_ids=recognized_label_ids,
+                config=field_cfg,
+            )
         if found is None:
             continue
         value_region, placement = found
@@ -156,10 +230,93 @@ def anchor_fields(
                 label_region=label_region,
                 value_region=value,
                 placement=placement,
+                side_candidates=[
+                    SideValueCandidate(placement=side, region=side_region)
+                    for side, side_region in side_regions.items()
+                ],
             )
         )
-        used_fields.add(match.field_key)
         used_labels.add(label_region.id)
         used_labels.add(value_region.id)
 
     return anchored
+
+
+def _fallback_value_crop(
+    label: Region,
+    regions: Sequence[Region],
+    label_texts: Mapping[str, str],
+    *,
+    boundary_ids: set[str],
+    config: LabelAnchorConfig,
+) -> tuple[Region, RelativePlacement] | None:
+    """Create a label-relative crop when layout detection missed the value.
+
+    Recognized neighboring labels bound the crop, so the fallback does not
+    borrow another field's value area. Geometry comes from this page at run
+    time; no document-specific coordinates are used.
+    """
+    box = label.bbox
+    width = box.x1 - box.x0
+    height = box.y1 - box.y0
+    if width <= 0.0 or height <= 0.0:
+        return None
+
+    recognized = [
+        region
+        for region in regions
+        if region.id != label.id
+        and region.id in boundary_ids
+        and region.kind.value in config.label_kinds
+    ]
+
+    for name in config.prefer:
+        placement = RelativePlacement(name)
+        if placement in (RelativePlacement.RIGHT, RelativePlacement.SAME_ROW):
+            y0 = max(0.0, box.y0 - height)
+            y1 = min(1.0, box.y1 + height)
+            x0 = box.x1
+            x1 = min(1.0, box.x1 + config.max_right_gap)
+            blockers = [
+                other
+                for other in recognized
+                if other.bbox.x0 > box.x1
+                and _vertical_overlap(y0, y1, other.bbox.y0, other.bbox.y1)
+            ]
+            if blockers:
+                x1 = min(x1, min(other.bbox.x0 for other in blockers))
+        elif placement is RelativePlacement.BELOW:
+            x0 = max(0.0, box.x0 - width)
+            x1 = min(1.0, box.x1 + config.max_right_gap)
+            y0 = box.y1
+            y1 = min(1.0, box.y1 + config.max_below_gap)
+            blockers = [
+                other
+                for other in recognized
+                if other.bbox.y0 > box.y1
+                and _horizontal_overlap(x0, x1, other.bbox.x0, other.bbox.x1)
+            ]
+            if blockers:
+                y1 = min(y1, min(other.bbox.y0 for other in blockers))
+        else:
+            continue
+
+        if x1 - x0 < 0.015 or y1 - y0 < 0.008:
+            continue
+        generated = Region(
+            id=f"fallback:{label.id}:{placement.value}",
+            page_index=label.page_index,
+            bbox=BBox(x0=x0, y0=y0, x1=x1, y1=y1),
+            kind=RegionKind.FIELD_VALUE,
+            label_anchor=LabelAnchor(text=label_texts[label.id], bbox=box),
+        )
+        return generated, placement
+    return None
+
+
+def _vertical_overlap(a0: float, a1: float, b0: float, b1: float) -> bool:
+    return min(a1, b1) > max(a0, b0)
+
+
+def _horizontal_overlap(a0: float, a1: float, b0: float, b1: float) -> bool:
+    return min(a1, b1) > max(a0, b0)

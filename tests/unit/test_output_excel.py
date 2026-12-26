@@ -20,7 +20,12 @@ from torus.output.excel import (
     write_workbook,
 )
 
-_EV = Evidence(region_id="r1", page_index=2, bbox=BBox(x0=0.1, y0=0.2, x1=0.4, y1=0.25))
+_EV = Evidence(
+    region_id="r1",
+    page_index=2,
+    bbox=BBox(x0=0.1, y0=0.2, x1=0.4, y1=0.25),
+    pdf_label="Full Name",
+)
 
 
 def _fv(
@@ -125,10 +130,32 @@ def test_evidence_sheet_has_status_confidence_page_and_box(tmp_path: Path) -> No
     assert [r["column_key"] for r in recs] == ["name", "acct"]  # passthrough absent
     name, acct = recs
     assert name["status"] == "confirmed" and name["confidence"] == 0.995
+    assert name["pdf_label"] == "Full Name"
     assert name["cell"] == "B2" and name["written"] == WRITTEN
     assert name["evidence"] == "p3 [0.100,0.200,0.400,0.250] r1"
     assert acct["status"] == "not_found" and acct["note"] == "no label"
+    assert acct["pdf_label"] is None
     assert acct["evidence"] is None
+
+
+def test_review_sheet_pairs_pdf_label_excel_header_and_value(tmp_path: Path) -> None:
+    src = _client(tmp_path / "in.xlsx")
+    out = tmp_path / "o.xlsx"
+    rows = [
+        {
+            "name": _fv("name", "Synthetic value", FieldStatus.NEEDS_REVIEW, 0.4),
+        }
+    ]
+
+    write_workbook(src, out, _template(), [_result(rows)])
+    review = load_workbook(out)["Torus Review"]
+    header = [cell.value for cell in review[1]]
+    record = dict(zip(header, (cell.value for cell in review[2]), strict=True))
+
+    assert record["PDF label"] == "Full Name"
+    assert record["Column key"] == "name"
+    assert record["Excel header"] == "Full Name"
+    assert record["Value"] == "Synthetic value"
 
 
 def test_protected_cells_untouched_unless_config_allows(tmp_path: Path) -> None:
@@ -141,7 +168,7 @@ def test_protected_cells_untouched_unless_config_allows(tmp_path: Path) -> None:
     assert ws["B2"].value == "keep me" and ws["C2"].value == "9"
     assert s.skipped_protected == 1
     ev = load_workbook(out)["torus_evidence"]
-    assert SKIPPED_PROTECTED in [c.value for c in ev["I"]]
+    assert SKIPPED_PROTECTED in [c.value for c in ev["J"]]
 
     out2 = tmp_path / "b.xlsx"
     write_workbook(
@@ -212,3 +239,40 @@ def test_template_id_mismatch_and_sheet_clash(tmp_path: Path) -> None:
 
 def test_format_evidence_is_location_only() -> None:
     assert format_evidence(_EV) == "p3 [0.100,0.200,0.400,0.250] r1"
+
+
+def test_format_evidence_includes_localization_method_and_section() -> None:
+    localized = _EV.model_copy(
+        update={
+            "localization_method": "local_vision_page_scan",
+            "section_id": "current_residence",
+        }
+    )
+    assert format_evidence(localized).endswith(
+        "method=local_vision_page_scan section=current_residence"
+    )
+
+
+def test_failed_check_goes_to_review_only_when_configured(tmp_path: Path) -> None:
+    from torus.core.models import ValidationResult
+
+    check = ValidationResult(validator_name="pan", passed=False)
+    value = _fv("name", "BAD", FieldStatus.NEEDS_REVIEW).model_copy(
+        update={"validator_results": [check]}
+    )
+    for write_invalid, expected in ((True, "BAD"), (False, None)):
+        out = tmp_path / f"{write_invalid}.xlsx"
+        summary = write_workbook(
+            _client(tmp_path / "client.xlsx"),
+            out,
+            _template(),
+            [_result([{"name": value}])],
+            OutputConfig(write_invalid=write_invalid),
+        )
+        book = load_workbook(out)
+        column = _template().field("name")
+        assert column is not None and column.excel_col is not None
+        cells = [r[column.excel_col - 1] for r in book.worksheets[0].values]
+        assert ("BAD" in cells) is (expected is not None)
+        assert any("BAD" in row for row in book["Torus Review"].values)
+        assert summary.skipped_invalid == (0 if write_invalid else 1)

@@ -6,7 +6,8 @@ import pytest
 from tests.fixtures.synth import generate_label_anchor_page
 
 from torus.config import FieldSpec, load_config
-from torus.core.types import FieldType
+from torus.core import BBox, Region
+from torus.core.types import FieldType, RegionKind
 from torus.layout import anchor_fields, bbox_iou
 
 
@@ -122,3 +123,58 @@ def test_starter_template_synonyms_load() -> None:
     assert mobile is not None
     assert "Mob. No." in mobile.synonyms
     assert cfg.pipeline.layout.anchor.enabled is True
+
+
+def test_anchor_reports_matches_without_exposing_label_text() -> None:
+    synth = generate_label_anchor_page(seed=3, field_count=1)
+    regions = [item.region for item in synth.regions]
+    texts = _label_texts_from_synth(synth)
+    diagnostics: list[tuple[str, str | None]] = []
+
+    anchor_fields(
+        regions,
+        _fields_for_synth(),
+        texts,
+        config=load_config().pipeline.layout.anchor,
+        on_label_match=lambda region, match: diagnostics.append(
+            (region.id, match.field_key if match is not None else None)
+        ),
+    )
+
+    assert diagnostics
+    assert all(region_id in texts for region_id, _ in diagnostics)
+    assert any(field_key is not None for _, field_key in diagnostics)
+
+
+def test_anchor_builds_bounded_crop_when_value_region_is_missing() -> None:
+    """A matched label can still be read when layout missed its value box."""
+    cfg = load_config().pipeline.layout.anchor
+    regions = [
+        Region(
+            id="mobile-label",
+            page_index=0,
+            bbox=BBox(x0=0.10, y0=0.20, x1=0.25, y1=0.23),
+            kind=RegionKind.TEXT_LINE,
+        ),
+        Region(
+            id="name-label",
+            page_index=0,
+            bbox=BBox(x0=0.64, y0=0.20, x1=0.78, y1=0.23),
+            kind=RegionKind.TEXT_LINE,
+        ),
+    ]
+
+    anchored = anchor_fields(
+        regions,
+        _fields_for_synth(),
+        {"mobile-label": "Mobile No", "name-label": "Name"},
+        config=cfg,
+    )
+
+    by_key = {field.field_key: field for field in anchored}
+    mobile_crop = by_key["mobile_no"].value_region
+    assert by_key["mobile_no"].placement.value == "right"
+    assert mobile_crop.id == "anchored:mobile_no:0"
+    assert mobile_crop.bbox.x0 == pytest.approx(0.25)
+    assert mobile_crop.bbox.x1 == pytest.approx(0.64)
+    assert mobile_crop.label_anchor is not None

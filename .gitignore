@@ -1,5 +1,6 @@
 # Machine-local reader enable flags (see docs/SETUP.md)
 config/local.yaml
+config/local.yml
 
 # --- Python / OCR ---
 .venv/

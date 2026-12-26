@@ -32,8 +32,9 @@ Environment variables (put them in `.env`, which is git-ignored):
 |---|---|
 | `TORUS_DATA_DIR` | Real documents, test sets, corrections and training data. **Outside the repo.** Encrypted disk recommended. |
 | `TORUS_MODEL_DIR` | Model weights cache. Outside the repo, on a disk with space (see sizes below). |
-| `HF_HOME`, `PADDLE_HOME`, `DOCTR_CACHE_DIR` | Point these inside `TORUS_MODEL_DIR`. |
+| `HF_HOME`, `DOCTR_CACHE_DIR` | Point these inside `TORUS_MODEL_DIR`. |
 | `TORUS_LLM_URL` | Local model server for VLMs/LLMs (vLLM or Ollama), e.g. `http://localhost:11434`. Must be local or internal. |
+| `TORUS_REMOTE_LLM_URL`, `_API_KEY`, `_ID`, `_MODEL` | Optional remote OpenAI-compatible Gemma. When the URL is set it replaces the local model for reading, localization, page classification and mapping, and **document content is sent to it**. Copy `.env.example` to `.env`, fill it in, then run `python -m torus.core.remote_llm` to check it. |
 
 ### `TORUS_DATA_DIR` layout
 
@@ -84,14 +85,12 @@ Tesseract is a system install (Windows: UB Mannheim build. Linux: `apt install t
 Install only what your machine can run:
 
 ```bash
-pip install -e ".[paddle]"     # PaddleOCR, PaddleOCR-VL
 pip install -e ".[doctr]"      # docTR
-pip install -e ".[vlm]"        # transformers / vLLM client for VLM readers
 pip install -e ".[train]"      # fine-tuning (LoRA, datasets)
 pip install -e ".[review]"     # review UI
 ```
 
-For GPUs: install the CUDA build of torch (and paddle) that matches your driver **before** the extras.
+For GPUs: install the CUDA build of torch that matches your driver **before** the extras.
 
 ## 3. Model requirements
 
@@ -103,7 +102,6 @@ The figures are approximate and come from public guides. Confirm them with `toru
 |---|---|---|---|---|---|
 | Tesseract 5 | printed text, second opinion | none | yes | <100 MB | Apache 2.0 |
 | docTR (fast_base + crnn / parseq) | printed text and layout | none (GPU optional) | yes, slower | ~150 MB | Apache 2.0 |
-| PaddleOCR PP-OCRv5 | printed + handwriting, many scripts incl. Tamil | none (GPU optional) | yes | ~200 MB | Apache 2.0 |
 
 ### Small handwriting and character readers
 
@@ -137,56 +135,68 @@ Relative `--out` resolves under `TORUS_MODEL_DIR`. EMNIST cache goes under
 Later phases fine-tune on review corrections (P10); do not point training at
 customer documents from this command.
 
-### Document VLMs (OCR-specialised)
+### Page reading mode
 
-Served through the local model server in `TORUS_LLM_URL` (Ollama `/api/chat` or
-OpenAI-compatible `/v1/chat/completions`; override path with `TORUS_DOC_VLM_PATH`).
-Readers are registered in `config/readers.yaml` under family `document_vlm`,
-`enabled: false` until bake-off. No pip extra is required for the HTTP path
-(stdlib client). Set `enabled: true` in `config/local.yaml` and point
-`TORUS_LLM_URL` at a server that has the matching model tag loaded.
+`layout.vision_localization.mode` in `config/pipeline.yaml` sets how the vision model reads a page.
+`transcribe` cuts the page into overlapping pieces (`tile_rows`, `tile_cols`, `tile_overlap`), has the
+model copy every label and answer, and matches labels to columns using each field's `pdf_labels`. The
+evidence box is the whole piece. `boxes` asks the model to draw a box per field and reads each box
+again; use it only with a model that places boxes accurately. A field found with several different
+values keeps all of them, separated by ` | `, as `needs_review`.
 
-| Model | Reader name | Size | Min GPU memory | Disk | Licence |
-|---|---|---|---|---|---|
-| PaddleOCR-VL-1.6 | `paddleocr_vl` | ~0.9B | ~4 GB (needs flash-attention, otherwise much more) | ~2 GB | Apache 2.0 |
-| GLM-OCR | `glm_ocr` | ~0.9B | ~2–4 GB | ~2 GB | check model card |
-| MinerU2.5-Pro | `mineru` | ~1.2B | ~4 GB | ~3 GB | check model card |
-| dots.ocr | `dots_ocr` | ~3B | ~6 GB | ~6 GB | check model card |
-| olmOCR-2 (7B) | `olmocr` | 7B | ~16 GB (8–10 GB at 4-bit) | ~15 GB | Apache 2.0 |
-| DeepSeek-OCR-2 | `deepseek_ocr` | ~3B | ~8 GB | ~7 GB | check model card |
-| Chandra OCR 2 | `chandra` | ~5B | ~12 GB | ~11 GB | modified OpenRAIL-M (revenue limits, needs review) |
+Before transcription, `preprocess.comb_lines` erases printed character-box walls
+from the copy sent to the model. Set `enabled: false` in `config/pipeline.yaml`
+to send the page with its boxes.
+`preprocess.levels` then darkens the ink and whitens the paper on that copy.
 
-### General VLMs (field-crop handwriting reading)
+`torus run ... --out <folder>` writes `<input name>_output.xlsx` and
+`<input name>_logs.txt` for each input, plus one shared `template.xlsx`, and
+replaces them on the next run.
 
-| Model | Min GPU memory | Disk |
-|---|---|---|
-| Qwen3-VL-2B | ~3 GB (4-bit ~2 GB) | ~5 GB |
-| Qwen3-VL-4B | ~4 GB at 4-bit, ~10 GB at full precision | ~9 GB |
-| Qwen3-VL-8B | ~6–8 GB at 4-bit, ~18 GB at full precision | ~17 GB |
-| Qwen3-VL-32B / 30B-A3B | ~20–24 GB at 4-bit | ~65 GB |
-| Qwen3-VL-235B-A22B | multi-GPU server (4–8 × 80 GB) | ~470 GB |
+### Local multimodal reader
 
-Readers `qwen3_vl_2b`, `qwen3_vl_4b` and `qwen3_vl_8b` (family `general_vlm`, `enabled: false`
-until bake-off) read field crops through the same local server (`TORUS_LLM_URL`, OpenAI-compatible
-`/v1/chat/completions`, so vLLM or Ollama's `/v1`). Default server tags are `qwen3-vl:<size>`; load
-that tag, or the server's own name for the model, in the server. The prompt is built from the
-`ReadHint`. `raw_score` is the model's sequence probability (`exp` of the summed token log-probs)
-when the server returns `logprobs`; if the server rejects the flag the reader retries without it and
-`raw_score` is `None`. No pip extra is needed.
+The configured field reader is `local_vlm` (`general_vlm` family), served through the local Ollama
+endpoint in `TORUS_LLM_URL`. The default model is `gemma4:26b`; `gemma4:e4b` is the planned faster
+fallback, and `mistral-small3.x` may be evaluated as an optional second opinion. Before using a tag,
+verify its exact name and `vision` capability with `ollama show <tag>`. Models must already be
+available locally; Torus does not download them or send document content to an external service.
 
-### Field-mapping LLMs
+The reader name is provider-neutral while the configured model tag selects the local model. The same
+reader handles field-crop reading and page-level localization. When enabled, Gemma receives the
+preprocessed page and the configured field specs, then proposes normalized label/value boxes directly;
+the proposals are validated before they are used for crops. OCR and OpenCV remain separate evidence
+sources and can provide a candidate-selection fallback when the reader lacks page localization.
+Values from unverified model-proposed boxes remain in review.
 
-| Model | Min GPU memory | Disk |
-|---|---|---|
-| Qwen3-4B | ~4 GB at 4-bit (CPU possible, slow) | ~3 GB |
-| Qwen3-8B | ~6 GB at 4-bit | ~5 GB |
-| Qwen3-14B | ~10 GB at 4-bit | ~9 GB |
-| Qwen3-32B | ~20 GB at 4-bit | ~20 GB |
+Crop transcription uses one structured JSON response per field, temperature zero, and a small output
+budget. Crops are resized proportionally when needed, then padded to square without stretching or
+hard binarization. The first request uses `TORUS_VLM_TIMEOUT_S` (default 600 seconds); after successful
+reads, the timeout adapts to three times the median of recent crop latencies plus 15 seconds, capped
+at that configured maximum, with a 120-second minimum. `TORUS_VLM_NUM_PREDICT` defaults to 128 and
+`TORUS_OLLAMA_KEEP_ALIVE` defaults to `5m`. `TORUS_VLM_CROP_MAX_SIDE` defaults to 1400 pixels;
+downscaling preserves aspect ratio.
 
-The mapper (P8.3) is configured in `config/pipeline.yaml` under `mapping` and is off by default. To
-enable it: load a Qwen3 tag on the local server, set `mapping.model` to that tag (or in
-`config/local.yaml`), set `mapping.enabled: true`, and point `TORUS_LLM_URL` at the server. Only
-local/internal hosts are accepted; temperature is fixed at 0. No pip extra is needed.
+The local VLM reader runs crops sequentially. On CPU-only Yotta, configure the Ollama server process
+with `OLLAMA_MAX_LOADED_MODELS=1` and `OLLAMA_NUM_PARALLEL=1`; Torus does not manage or restart the
+Ollama process.
+
+For a machine-specific override, use the git-ignored `config/local.yaml` (or `config/local.yml`):
+
+```yaml
+readers:
+  local_vlm: true
+reader_models:
+  local_vlm: gemma4:26b
+vision_localization: true
+```
+
+Non-VLM voters are configured separately: Tesseract and docTR for print, and TrOCR/PARSeq for
+handwriting. Their availability and hardware requirements are checked independently.
+
+### Field mapper
+
+The mapper (P8.3) remains disabled. Do not enable it as part of the current Gemma reader work.
+When implemented for use, it must target a local endpoint only; cloud APIs are not supported.
 
 ## 4. Page classifier (Phase 3)
 

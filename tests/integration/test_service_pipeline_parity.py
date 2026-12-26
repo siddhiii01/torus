@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 from openpyxl import load_workbook
 from PIL import Image, ImageDraw
 from tests.unit.service_helpers import make_settings
@@ -18,6 +19,16 @@ from torus.service.store import JobStore
 from torus.service.worker import Worker
 
 TEMPLATE = "deb_v1"
+
+
+class _FakeLabelEmbedder:
+    model_id = "synthetic"
+
+    def embed(self, text: str) -> np.ndarray:
+        return np.asarray([1.0], dtype=np.float32)
+
+    def similarity(self, a: str, b: str) -> float:
+        return 0.0
 
 
 def _cells(path: Path) -> list[list[object]]:
@@ -38,6 +49,7 @@ def test_worker_matches_cli_path(tmp_path: Path) -> None:
         config=config,
         template=template,
         readers=RunnerReaders(ReaderRunner(ReaderRegistry(config.readers))),
+        label_embedder=_FakeLabelEmbedder(),
     )
     cli_result = process_file(src, ctx)
     blank = write_blank_template(template, tmp_path / "cli_blank.xlsx")
@@ -51,7 +63,7 @@ def test_worker_matches_cli_path(tmp_path: Path) -> None:
     worker = Worker(
         settings,
         store,
-        PipelineStageRunner(config),
+        PipelineStageRunner(config, label_embedder=_FakeLabelEmbedder()),
         worker_id="w",
         sleep=lambda _: None,
     )

@@ -6,6 +6,8 @@ Pipeline order is fixed and each step is independently switchable in config:
 2. ``contrast_norm`` — CLAHE on the L channel (recover faded / grey scans)
 3. ``stroke_thicken`` — elliptical dilation of dark strokes
 
+``scan_edge`` (black scanner borders) runs before these three.
+
 Every step records before/after metrics so the effect is measurable without
 logging document text.
 """
@@ -22,12 +24,13 @@ from numpy.typing import NDArray
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from torus.config.schemas import QualityRepairConfig
+from torus.config.schemas import LevelsConfig, QualityRepairConfig
 from torus.core.models import Page
 
 _STEP_DENOISE = "denoise"
 _STEP_CONTRAST = "contrast_norm"
 _STEP_THICKEN = "stroke_thicken"
+_STEP_SCAN_EDGE = "scan_edge"
 
 
 class StepMetrics(BaseModel):
@@ -77,6 +80,14 @@ def repair_image(
     current = np.asarray(rgb, dtype=np.uint8).copy()
     steps: list[StepMetrics] = []
 
+    if cfg.scan_edge.enabled:
+        current, step = _run_step(
+            _STEP_SCAN_EDGE,
+            current,
+            lambda arr: _clear_scan_edge(arr, cfg),
+        )
+        steps.append(step)
+
     if cfg.denoise.enabled:
         current, step = _run_step(
             _STEP_DENOISE,
@@ -87,7 +98,9 @@ def repair_image(
     else:
         steps.append(_skipped_step(_STEP_DENOISE, current))
 
-    if cfg.contrast_norm.enabled:
+    if cfg.contrast_norm.enabled and _is_faded(
+        current, cfg.contrast_norm.only_if_ink_lighter_than
+    ):
         current, step = _run_step(
             _STEP_CONTRAST,
             current,
@@ -97,7 +110,9 @@ def repair_image(
     else:
         steps.append(_skipped_step(_STEP_CONTRAST, current))
 
-    if cfg.stroke_thicken.enabled:
+    if cfg.stroke_thicken.enabled and _is_thin(
+        current, cfg.stroke_thicken.only_if_stroke_below
+    ):
         current, step = _run_step(
             _STEP_THICKEN,
             current,
@@ -141,7 +156,17 @@ def apply_quality_repair(
 
     repaired, result = repair_image(page.image, cfg)
     if result.image_changed:
-        page.bind_image(repaired)
+        page.bind_image(
+            repaired,
+            transforms=(
+                "convert_mode:RGB",
+                *(
+                    f"quality_repair:{step.name}"
+                    for step in result.steps
+                    if step.applied
+                ),
+            ),
+        )
         page.width = repaired.size[0]
         page.height = repaired.size[1]
     return result
@@ -283,6 +308,66 @@ def _stroke_thicken(
     dilated = cv2.dilate(inverted, kernel, iterations=1)
     out = np.subtract(255, dilated, dtype=np.uint8)
     return cast(NDArray[np.uint8], out)
+
+
+def _clear_scan_edge(
+    rgb: NDArray[np.uint8], cfg: QualityRepairConfig
+) -> NDArray[np.uint8]:
+    """Whiten thick, solid black areas touching the page edge.
+
+    A printed banner at the edge has light text inside it and is kept.
+    """
+    dark = (_to_gray_arr(rgb) <= cfg.scan_edge.max_gray).astype(np.uint8)
+    height, width = dark.shape
+    size = max(3, round(width * cfg.scan_edge.min_thickness_ratio))
+    solid = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((size, size), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(solid)
+    out = rgb.copy()
+    for index in range(1, count):
+        x, y, w, h = (int(v) for v in stats[index][:4])
+        if x > 2 and y > 2 and x + w < width - 2 and y + h < height - 2:
+            continue
+        blob = (labels == index).astype(np.uint8)
+        outline, _tree = cv2.findContours(
+            blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        filled = cv2.drawContours(np.zeros_like(blob), outline, -1, 1, cv2.FILLED)
+        if int(blob.sum()) < 0.98 * int(filled.sum()):
+            continue
+        # The soft rim of the black area goes with it.
+        out[cv2.dilate(blob, np.ones((9, 9), np.uint8)) > 0] = 255
+    return out
+
+
+def stretch_levels(image: Image.Image, cfg: LevelsConfig) -> Image.Image:
+    """Map near-ink greys to black and near-paper greys to white.
+
+    Runs after ruling removal: darkening first would make the rulings thicker.
+    """
+    rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
+    gray = _to_gray_arr(rgb)
+    ink, paper = measure_ink_gray(gray), float(np.median(gray))
+    span = paper - ink
+    if span < 40:  # no clear ink on clear paper; stretching would amplify noise
+        return image
+    low = ink + cfg.black_point * span
+    high = ink + cfg.white_point * span
+    table = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255)
+    return Image.fromarray(table.astype(np.uint8)[rgb])
+
+
+def measure_ink_gray(gray: NDArray[np.uint8]) -> float:
+    """Median grey of the ink; 0 is black. A page without ink counts as black."""
+    ink = gray[_ink_mask(gray) > 0]
+    return float(np.median(ink)) if ink.size else 0.0
+
+
+def _is_faded(rgb: NDArray[np.uint8], limit: int | None) -> bool:
+    return limit is None or measure_ink_gray(_to_gray_arr(rgb)) > limit
+
+
+def _is_thin(rgb: NDArray[np.uint8], limit: float | None) -> bool:
+    return limit is None or measure_stroke_width(_to_gray_arr(rgb)) < limit
 
 
 def _to_gray_arr(rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:

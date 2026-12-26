@@ -115,7 +115,8 @@ def escalate(
                     extra += 1
                     got = read(reader_name, view_image, view_region, hint)
                     if got.error is not None:
-                        # Unavailable or failed readers abstain; never a crash.
+                        # Preserve the failure as evidence metadata; vote ignores it.
+                        current.append(got.model_copy(update={"region_id": region.id}))
                         continue
                     if label != reader_name:
                         fam.setdefault(label, fam.get(reader_name, reader_name))

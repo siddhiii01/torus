@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from torus.config.schemas import FieldSpec, OutputConfig, TemplateConfig
+from torus.config.schemas import Cardinality, FieldSpec, OutputConfig, TemplateConfig
 from torus.core.errors import ConfigError, OutputError
 from torus.core.models import Evidence, ExtractionResult, FieldValue
 from torus.core.types import FieldStatus
@@ -31,6 +31,7 @@ _EVIDENCE_HEADERS = (
     "row",
     "column_key",
     "column",
+    "pdf_label",
     "cell",
     "value",
     "status",
@@ -46,6 +47,7 @@ WRITTEN = "written"
 SKIPPED_PROTECTED = "skipped_protected"
 SKIPPED_STATUS = "skipped_status"
 SKIPPED_EMPTY = "skipped_empty"
+SKIPPED_INVALID = "skipped_invalid"
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,7 @@ class WriteSummary:
     written: int
     skipped_protected: int
     skipped_status: int
+    skipped_invalid: int
     skipped_empty: int
 
 
@@ -74,10 +77,27 @@ def _set_text(cell: Any, value: str) -> None:
 def format_evidence(evidence: Evidence) -> str:
     """``p<page, 1-based> [x0,y0,x1,y1] <region id>`` — locations, no content."""
     b = evidence.bbox
-    return (
+    location = (
         f"p{evidence.page_index + 1} "
         f"[{b.x0:.3f},{b.y0:.3f},{b.x1:.3f},{b.y1:.3f}] {evidence.region_id}"
     )
+    details = [
+        f"method={evidence.localization_method}"
+        if evidence.localization_method
+        else None,
+        f"section={evidence.section_id}" if evidence.section_id else None,
+    ]
+    suffix = " ".join(item for item in details if item is not None)
+    return f"{location} {suffix}".rstrip()
+
+
+def _pdf_labels(evidence: Sequence[Evidence]) -> str | None:
+    labels = dict.fromkeys(
+        item.pdf_label.strip()
+        for item in evidence
+        if item.pdf_label and item.pdf_label.strip()
+    )
+    return "; ".join(labels) if labels else None
 
 
 def _engine_fields(template: TemplateConfig) -> list[FieldSpec]:
@@ -124,6 +144,7 @@ def write_workbook(
     ``yes`` in the evidence sheet's ``reviewed`` column.
     """
     from openpyxl import load_workbook  # type: ignore[import-untyped]
+    from openpyxl.comments import Comment  # type: ignore[import-untyped]
     from openpyxl.styles import Font, PatternFill  # type: ignore[import-untyped]
 
     cfg = output if output is not None else OutputConfig()
@@ -149,6 +170,9 @@ def write_workbook(
             f"template already has a sheet named {cfg.evidence_sheet!r}; "
             "change output.evidence_sheet"
         )
+    review_sheet_name = "Torus Review"
+    if review_sheet_name in wb.sheetnames:
+        raise OutputError(f"template already has a sheet named {review_sheet_name!r}")
     ws = wb[headers.sheet]
     _check_headers(ws, headers.header_row, fields, template.id)
 
@@ -165,9 +189,16 @@ def write_workbook(
         ev.cell(row=1, column=c, value=name).font = Font(bold=True)
 
     next_row = cfg.data_start_row or headers.header_row + 1
-    counts = {WRITTEN: 0, SKIPPED_PROTECTED: 0, SKIPPED_STATUS: 0, SKIPPED_EMPTY: 0}
+    counts = {
+        WRITTEN: 0,
+        SKIPPED_PROTECTED: 0,
+        SKIPPED_STATUS: 0,
+        SKIPPED_EMPTY: 0,
+        SKIPPED_INVALID: 0,
+    }
     ev_row = 2
     n_rows = 0
+    review_items: list[tuple[Any, ...]] = []
     for result in results:
         for row_index, row in enumerate(result.rows):
             for spec in fields:
@@ -184,6 +215,10 @@ def write_workbook(
                     state = SKIPPED_EMPTY
                 elif fv.status not in allowed:
                     state = SKIPPED_STATUS
+                elif not cfg.write_invalid and any(
+                    not check.passed for check in fv.validator_results
+                ):
+                    state = SKIPPED_INVALID
                 elif cell.value not in (None, "") and not cfg.overwrite_existing:
                     state = SKIPPED_PROTECTED
                 else:
@@ -191,12 +226,30 @@ def write_workbook(
                 # Colour only cells the engine actually owns this run: an empty
                 # cell for not_found, or a cell it wrote.
                 colour_ok = state == WRITTEN or (
-                    state in (SKIPPED_EMPTY, SKIPPED_STATUS)
+                    state in (SKIPPED_EMPTY, SKIPPED_STATUS, SKIPPED_INVALID)
                     and cell.value in (None, "")
                 )
                 if state == WRITTEN:
                     assert value is not None
                     _set_text(cell, value)
+                    evidence_note = "\n".join(
+                        format_evidence(item) for item in fv.evidence
+                    )
+                    note_parts = [f"Status: {fv.status.value}"]
+                    if fv.reason:
+                        note_parts.append(f"Reason: {fv.reason}")
+                    if evidence_note:
+                        note_parts.append(f"Evidence: {evidence_note}")
+                    cell.comment = Comment("\n".join(note_parts), "Torus")
+                elif (
+                    state == SKIPPED_EMPTY
+                    and fv.status is FieldStatus.NOT_FOUND
+                    and spec.output.not_found_text
+                    and cell.value in (None, "")
+                    # File-level columns are filled once, on the file's first row.
+                    and (row_index == 0 or spec.cardinality is not Cardinality.PER_PACK)
+                ):
+                    _set_text(cell, spec.output.not_found_text)
                 is_reviewed = (result.document_id, row_index, spec.key) in reviewed
                 if colour_ok:
                     cell.fill = reviewed_fill if is_reviewed else fills[fv.status]
@@ -207,6 +260,7 @@ def write_workbook(
                     next_row,
                     spec.key,
                     spec.excel_header,
+                    _pdf_labels(fv.evidence),
                     cell.coordinate,
                     value,
                     fv.status.value,
@@ -223,8 +277,42 @@ def write_workbook(
                     else:
                         target.value = item
                 ev_row += 1
+                if fv.status is not FieldStatus.CONFIRMED:
+                    review_items.append(
+                        (
+                            next_row,
+                            _pdf_labels(fv.evidence),
+                            spec.key,
+                            spec.excel_header,
+                            value,
+                            fv.status.value,
+                            fv.reason,
+                            "\n".join(format_evidence(e) for e in fv.evidence),
+                        )
+                    )
             next_row += 1
             n_rows += 1
+
+    review = wb.create_sheet(review_sheet_name)
+    review_headers = (
+        "Excel row",
+        "PDF label",
+        "Column key",
+        "Excel header",
+        "Value",
+        "Status",
+        "Reason / alternatives",
+        "Evidence regions",
+    )
+    for column, header in enumerate(review_headers, start=1):
+        review.cell(row=1, column=column, value=header).font = Font(bold=True)
+    for row_number, items in enumerate(review_items, start=2):
+        for column, item in enumerate(items, start=1):
+            target = review.cell(row=row_number, column=column, value=item)
+            if isinstance(item, str):
+                target.data_type = "s"
+    review.freeze_panes = "A2"
+    review.auto_filter.ref = review.dimensions
 
     out_xlsx.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_xlsx)
@@ -235,6 +323,7 @@ def write_workbook(
         written=counts[WRITTEN],
         skipped_protected=counts[SKIPPED_PROTECTED],
         skipped_status=counts[SKIPPED_STATUS],
+        skipped_invalid=counts[SKIPPED_INVALID],
         skipped_empty=counts[SKIPPED_EMPTY],
     )
 

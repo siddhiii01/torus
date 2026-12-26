@@ -39,7 +39,7 @@ from torus.mapping.rows import FieldObservation, PageOwner, plan_rows
 
 
 class FakeClient:
-    model_id = "fake-qwen3"
+    model_id = "fake-local"
 
     def __init__(self, reply: object | Exception) -> None:
         self.reply = reply
@@ -73,12 +73,14 @@ def _obs(
     text: str,
     status: FieldStatus = FieldStatus.CONFIRMED,
     conf: float = 0.95,
+    pdf_label: str | None = None,
 ) -> FieldObservation:
     return FieldObservation(
         column_key=column,
         region_id=rid,
         page_index=0,
         bbox=BBox(x0=0.1, y0=0.1, x1=0.3, y1=0.2),
+        pdf_label=pdf_label,
         text=text,
         confidence=conf,
         status=status,
@@ -99,7 +101,8 @@ def _ans(ids: list[str], value: str | None) -> dict[str, object]:
 
 def test_sole_candidate_verbatim_keeps_consensus_status() -> None:
     row, _ = _run(
-        [_obs("col_a", "r1", "alpha one")], {"col_a": _ans(["r1"], "Alpha One")}
+        [_obs("col_a", "r1", "alpha one", pdf_label="Name")],
+        {"col_a": _ans(["r1"], "Alpha One")},
     )
     fv = row["col_a"]
     assert (fv.value, fv.status, fv.confidence) == (
@@ -108,6 +111,7 @@ def test_sole_candidate_verbatim_keeps_consensus_status() -> None:
         0.95,
     )
     assert [e.region_id for e in fv.evidence] == ["r1"]
+    assert [e.pdf_label for e in fv.evidence] == ["Name"]
 
 
 def test_no_candidates_is_not_found_and_makes_no_llm_call() -> None:

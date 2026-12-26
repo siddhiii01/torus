@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from torus import __version__
 from torus.core.errors import ConfigError, EvalError, TorusError
+from torus.core.remote_llm import load_remote_llm
 from torus.doctor.report import format_report, run_doctor
+
+if TYPE_CHECKING:
+    from torus.config.schemas import TemplateConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     label.add_argument(
         "--pdf",
         type=Path,
-        required=True,
+        required=False,
         help="Local path to the source PDF (copied into the case folder).",
     )
     label.add_argument(
@@ -137,10 +145,50 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--template",
         dest="template_id",
-        required=True,
+        required=False,
         help="Template id (config/templates/<id>.yaml).",
     )
-    run.add_argument("--out", type=Path, required=True, help="Output .xlsx path.")
+    run.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help=(
+            "Output folder. Each input gets <name>_output.xlsx and <name>_logs.txt, "
+            "replaced on every run."
+        ),
+    )
+    run.add_argument(
+        "--rectangles-only",
+        action="store_true",
+        help=(
+            "Stop after page cleanup and rectangle detection; save annotated PDF "
+            "under TORUS_DATA_DIR/debug."
+        ),
+    )
+    run.add_argument(
+        "--ocr-only",
+        action="store_true",
+        help=(
+            "Run OCR diagnostics only; stop before validation, mapping, and the "
+            "filled workbook. Use without this flag for extraction."
+        ),
+    )
+    run.add_argument(
+        "--stage-funnel",
+        action="store_true",
+        help=(
+            "Print only metadata-only extraction funnel counts after a full run; "
+            "requires a full run and cannot be combined with --debug-content."
+        ),
+    )
+    run.add_argument(
+        "--debug-content",
+        action="store_true",
+        help=(
+            "Opt in to sensitive OCR text and annotated page images under "
+            "TORUS_DATA_DIR/debug. Use only in a protected local directory."
+        ),
+    )
     run.add_argument(
         "--template-xlsx",
         type=Path,
@@ -410,35 +458,154 @@ def _cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
+def _output_names(inputs: list[Path]) -> list[str]:
+    """One name per input; the extension is added only when two would clash."""
+    stems = [path.stem.lower() for path in inputs]
+    return [
+        path.name if stems.count(path.stem.lower()) > 1 else path.stem
+        for path in inputs
+    ]
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    """Write one workbook and one log per input, replacing earlier ones."""
+    from torus.service.run import collect_inputs
+
+    if args.out is None or args.ocr_only or args.rectangles_only:
+        return _run_pipeline(args)
+    # A workbook path names its folder: outputs are always named after the input.
+    folder = args.out.parent if args.out.suffix.lower() == ".xlsx" else args.out
+    if folder.exists() and not folder.is_dir():
+        print("torus run: --out must be a folder", file=sys.stderr)
+        return 2
+    try:
+        inputs = collect_inputs(args.source)
+    except TorusError as exc:
+        print(f"torus run: {exc}", file=sys.stderr)
+        return 1
+    if not inputs:
+        print("torus run: no supported files found", file=sys.stderr)
+        return 1
+    folder.mkdir(parents=True, exist_ok=True)
+    worst = 0
+    names = _output_names(inputs)
+    for number, (path, name) in enumerate(zip(inputs, names, strict=True), start=1):
+        out = folder / f"{name}_output.xlsx"
+        print(f"=== {number}/{len(inputs)}: {path.name} -> {out.name}", flush=True)
+        try:
+            # Excel locks an open workbook; find out before the slow model calls.
+            if out.exists():
+                with out.open("r+b"):
+                    pass
+        except OSError:
+            print(
+                f"torus run: skipped, {out.name} is open; close it and run again",
+                file=sys.stderr,
+            )
+            worst = max(worst, 1)
+            continue
+        one = argparse.Namespace(**{**vars(args), "source": path, "out": out})
+        log_path = folder / f"{name}_logs.txt"
+        try:
+            code = _run_pipeline(one, log_path=log_path)
+        except Exception as exc:  # noqa: BLE001 — the other files must still run
+            message = f"{path.name}: FILE FAILED ({type(exc).__name__}); no Excel saved"
+            print(f"torus run: {message}", file=sys.stderr)
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{message}\n{traceback.format_exc()}")
+            code = 1
+        worst = max(worst, code)
+        if code == 2:  # a setup problem affects every file
+            return code
+    return worst
+
+
+def _shared_template(template: TemplateConfig, folder: Path) -> Path:
+    """The one blank template in the output folder, refreshed unless it is open."""
+    from torus.output.excel import write_blank_template
+
+    path = folder / "template.xlsx"
+    try:
+        return write_blank_template(template, path)
+    except PermissionError:
+        return path
+
+
+def _run_pipeline(args: argparse.Namespace, log_path: Path | None = None) -> int:
+    from contextlib import nullcontext
+
     from torus.config import load_config
     from torus.consensus.calibrate import Calibrator
     from torus.doctor.weights import model_dir
-    from torus.output.excel import write_blank_template, write_workbook
+    from torus.output.excel import write_workbook
     from torus.readers import ReaderRegistry, ReaderRunner
+    from torus.run_log import RunLog
+    from torus.service.diagnostics import funnel_table
     from torus.service.run import (
         RunContext,
         RunnerReaders,
         collect_inputs,
         default_llm_client,
         run_files,
+        run_rectangles_only,
     )
 
     try:
         config = load_config(args.config_dir)
+        if args.rectangles_only and args.ocr_only:
+            print(
+                "torus run: choose either --rectangles-only or --ocr-only",
+                file=sys.stderr,
+            )
+            return 2
+        if args.stage_funnel and (args.ocr_only or args.debug_content):
+            print(
+                "torus run: --stage-funnel requires a full run and cannot be "
+                "combined with --debug-content",
+                file=sys.stderr,
+            )
+            return 2
+        if args.rectangles_only:
+            if args.source.is_dir():
+                print(
+                    "torus run: --rectangles-only currently accepts one PDF file",
+                    file=sys.stderr,
+                )
+                return 2
+            pdf_path, log_path = run_rectangles_only(args.source, config)
+            print(f"rectangle preview: {pdf_path}")
+            print(f"rectangle log: {log_path}")
+            return 0
+
+        if args.out is None and not args.ocr_only:
+            print(
+                "torus run: --out is required unless a diagnostic-only mode is used",
+                file=sys.stderr,
+            )
+            return 2
+        if args.template_id is None:
+            print(
+                "torus run: --template is required for a full or OCR-only run",
+                file=sys.stderr,
+            )
+            return 2
         try:
             template = config.template(args.template_id)
         except KeyError as exc:
             raise ConfigError(str(exc.args[0])) from exc
 
         calibrator_path = args.calibrator
-        if calibrator_path is None:
+        if calibrator_path is None and not args.ocr_only:
             root = model_dir()
             default = (
                 root / "calibration" / "calibrator.json" if root is not None else None
             )
             calibrator_path = default if default and default.is_file() else None
-        calibrator = Calibrator.load(calibrator_path) if calibrator_path else None
+        calibrator = (
+            Calibrator.load(calibrator_path)
+            if calibrator_path and not args.ocr_only
+            else None
+        )
 
         inputs = collect_inputs(args.source)
         if not inputs:
@@ -446,22 +613,118 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 1
 
         runner = ReaderRunner(ReaderRegistry(config.readers))
+        active_readers: list[str] = []
+        for name in runner.registry.available_names():
+            spec = runner.registry.config.get(name)
+            if spec is None or name == "stub_echo":
+                continue
+            if spec.capabilities.printed or spec.capabilities.handwriting:
+                active_readers.append(name)
+        classify_cfg = config.pipeline.classify
+        remote = load_remote_llm()
+        if remote is not None:
+            print(
+                "WARNING: remote model is on; page images and extracted text are "
+                f"sent to {urlsplit(remote.base_url).hostname}",
+                file=sys.stderr,
+            )
+        endpoint_configured = remote is not None or bool(
+            os.environ.get(classify_cfg.vlm.endpoint_env, "").strip()
+        )
+        localization_cfg = config.pipeline.layout.vision_localization
+        localizer_entry = runner.registry.get_entry(localization_cfg.reader_name)
+        if not localization_cfg.enabled:
+            localizer_state = "disabled"
+        elif localizer_entry is None:
+            localizer_state = f"{localization_cfg.reader_name} (not in reader registry)"
+        elif not localizer_entry.available:
+            localizer_state = (
+                f"{localization_cfg.reader_name} "
+                f"(unavailable: {localizer_entry.skip_reason})"
+            )
+        else:
+            localizer_model = localizer_entry.spec.model or "module default"
+            localizer_endpoint = remote is not None or bool(
+                os.environ.get("TORUS_LLM_URL", "").strip()
+            )
+            localizer_state = (
+                f"{localization_cfg.reader_name} (eligible; "
+                f"model={localizer_model}; "
+                f"endpoint={'configured' if localizer_endpoint else 'missing'})"
+            )
+        mapper_state = "enabled" if config.pipeline.mapping.enabled else "disabled"
+        if not args.stage_funnel:
+            print(
+                "Run components: "
+                f"readers={','.join(active_readers) if active_readers else 'none'}; "
+                f"page_classifier={classify_cfg.strategy.value} "
+                f"(VLM endpoint "
+                f"{'configured' if endpoint_configured else 'not configured'}); "
+                f"field_localizer={localizer_state}; "
+                f"field_mapper={mapper_state}",
+                flush=True,
+            )
+        if not active_readers:
+            print(
+                "torus run: no enabled, ready text-capable readers; "
+                "enable a reader in config/local.yaml or config/local.yml",
+                file=sys.stderr,
+            )
+            return 2
+        if args.debug_content:
+            data_root = os.environ.get("TORUS_DATA_DIR", "").strip()
+            if not data_root:
+                print(
+                    "torus run: --debug-content requires TORUS_DATA_DIR",
+                    file=sys.stderr,
+                )
+                return 2
+            print(
+                "WARNING: --debug-content writes OCR text and source-page images "
+                f"under {Path(data_root).expanduser().resolve() / 'debug'}"
+            )
         ctx = RunContext(
             config=config,
             template=template,
-            readers=RunnerReaders(runner),
-            llm_client=default_llm_client(config),
+            readers=RunnerReaders(runner, localization_cfg, config.pipeline.preprocess),
+            llm_client=None if args.ocr_only else default_llm_client(config),
             calibrator=calibrator,
+            overwrite_debug=True,
         )
-        report = run_files(
-            inputs, ctx, progress=lambda m: print(m, file=sys.stderr, flush=True)
+        run_log = (
+            None
+            if args.stage_funnel
+            else RunLog(
+                log_path,
+                [path.name for path in inputs],
+            )
         )
+        with run_log if run_log is not None else nullcontext():
+            report = run_files(
+                inputs,
+                ctx,
+                progress=run_log,
+                ocr_only=args.ocr_only,
+                debug_content=args.debug_content,
+                suppress_debug_log=args.stage_funnel,
+            )
 
+        if args.ocr_only:
+            print(
+                f"OCR-only run: files ok={report.files_ok} "
+                f"failed={report.files_failed}; diagnostics are under "
+                "TORUS_DATA_DIR\\debug"
+            )
+            for line in report.failed_files:
+                print(f"  failed: {line}", file=sys.stderr)
+            return 1 if report.files_failed else 0
+
+        assert args.out is not None
+        if run_log is not None:
+            run_log("STEP 7/7 WRITE EXCEL: saving the results")
         template_xlsx = args.template_xlsx
         if template_xlsx is None:
-            template_xlsx = write_blank_template(
-                template, args.out.with_name(f"{args.out.stem}.template.xlsx")
-            )
+            template_xlsx = _shared_template(template, args.out.parent)
         summary = write_workbook(
             template_xlsx,
             args.out,
@@ -469,6 +732,31 @@ def _cmd_run(args: argparse.Namespace) -> int:
             report.results,
             config.pipeline.output,
         )
+        if run_log is not None:
+            run_log(f"saved {summary.path}")
+            run_log(f"full log: {run_log.path}")
+        if args.stage_funnel:
+            counts = report.funnel.counts()
+            print("Funnel counts (measured survivors):")
+            print(
+                funnel_table(
+                    counts,
+                    crop_outcomes=report.funnel.crop_outcomes(),
+                    validator_outcomes=report.funnel.validator_outcomes(),
+                    rejection_counts=report.funnel.rejection_counts(),
+                )
+            )
+            print("Top three stage drops (derived differences of measured counts):")
+            for stage, count in report.funnel.top_drops():
+                print(f"{stage} | {count}")
+            zero_word_types = report.funnel.zero_ocr_page_types()
+            print("Page types with zero OCR words (measured):")
+            if zero_word_types:
+                for page_type, count in zero_word_types.items():
+                    print(f"{page_type} | {count}")
+            else:
+                print("none")
+            return 1 if report.files_failed else 0
     except ConfigError as exc:
         print(f"torus run: config error: {exc}", file=sys.stderr)
         return 2
@@ -482,6 +770,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"rows={summary.rows} written={summary.written} "
         f"protected={summary.skipped_protected} "
         f"not_written_by_status={summary.skipped_status} "
+        f"failed_check_review_only={summary.skipped_invalid} "
         f"empty={summary.skipped_empty}"
     )
     print(f"  {summary.path}")

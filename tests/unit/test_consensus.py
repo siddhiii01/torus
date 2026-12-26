@@ -114,9 +114,9 @@ def test_agreeing_families_counts_distinct_families() -> None:
     res = vote(
         "r1",
         [_r("p1", "42"), _r("p2", "42"), _r("t1", "42"), _r("v1", "43")],
-        families={"p1": "paddle", "p2": "paddle", "t1": "tesseract", "v1": "vlm"},
+        families={"p1": "doctr", "p2": "doctr", "t1": "tesseract", "v1": "vlm"},
     )
-    assert res.agreeing_families == ["paddle", "tesseract"]
+    assert res.agreeing_families == ["doctr", "tesseract"]
     assert res.dissenting_readers == ["v1"]
 
 

@@ -8,22 +8,6 @@ batch_size: 8
 cache_max_entries: 1024
 
 readers:
-  - name: paddle_printed
-    family: paddle
-    enabled: false
-    min_vram_gb: 0
-    min_ram_gb: 4
-    device: cpu
-    model: null
-    version: null
-    module: torus.readers.paddle.printed
-    capabilities:
-      scripts: [latin, devanagari]
-      handwriting: false
-      printed: true
-      layout: true
-      per_char_confidence: false  # line score only (P5.2)
-
   - name: doctr_printed
     family: doctr
     enabled: false
@@ -108,167 +92,20 @@ readers:
       layout: false
       per_char_confidence: false
 
-  # Document-VLM family (P5.3). Solid path = local server (TORUS_LLM_URL).
-  # model: null so doctor does not look under TORUS_MODEL_DIR; each module
-  # supplies a default server tag. Override model in config/local.yaml.
-  # Stay enabled: false until bake-off (P5.8).
-  - name: paddleocr_vl
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 4
-    min_ram_gb: 8
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.paddleocr_vl
-    capabilities:
-      scripts: [latin, devanagari]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
+  # Document-VLM family (P5.3): no reader ships today. To add one, use family
+  # document_vlm, module torus.readers.document_vlm.local_server and set model to
+  # the tag served at TORUS_LLM_URL.
 
-  - name: glm_ocr
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 2
-    min_ram_gb: 8
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.glm_ocr
-    capabilities:
-      scripts: [latin]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  - name: mineru
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 4
-    min_ram_gb: 8
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.mineru
-    capabilities:
-      scripts: [latin]
-      handwriting: false
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  - name: dots_ocr
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 6
-    min_ram_gb: 12
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.dots_ocr
-    capabilities:
-      scripts: [latin]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  - name: olmocr
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 16
+  # Local, provider-neutral VLM (Gemma 4 via Ollama on the target machine).
+  - name: local_vlm
+    family: general_vlm
+    enabled: true
+    min_vram_gb: 0
     min_ram_gb: 24
-    device: auto
-    model: null
+    device: cpu
+    model: gemma4:26b
     version: null
-    module: torus.readers.document_vlm.olmocr
-    capabilities:
-      scripts: [latin]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  - name: deepseek_ocr
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 8
-    min_ram_gb: 16
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.deepseek_ocr
-    capabilities:
-      scripts: [latin]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  - name: chandra
-    family: document_vlm
-    enabled: false
-    min_vram_gb: 12
-    min_ram_gb: 20
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.document_vlm.chandra
-    capabilities:
-      scripts: [latin]
-      handwriting: true
-      printed: true
-      layout: true
-      per_char_confidence: false
-
-  # General VLM (P5.4): Qwen3-VL field-crop reader on the local server
-  # (TORUS_LLM_URL). Pick a size by enabling that entry. VRAM/RAM are the 4-bit
-  # figures from docs/SETUP.md. enabled: false until bake-off (P5.8).
-
-  - name: qwen3_vl_2b
-    family: general_vlm
-    enabled: false
-    min_vram_gb: 2
-    min_ram_gb: 8
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.general_vlm.qwen3_vl_2b
-    capabilities:
-      scripts: [latin, devanagari]
-      handwriting: true
-      printed: true
-      layout: false
-      per_char_confidence: false
-
-  - name: qwen3_vl_4b
-    family: general_vlm
-    enabled: false
-    min_vram_gb: 4
-    min_ram_gb: 12
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.general_vlm.qwen3_vl_4b
-    capabilities:
-      scripts: [latin, devanagari]
-      handwriting: true
-      printed: true
-      layout: false
-      per_char_confidence: false
-
-  - name: qwen3_vl_8b
-    family: general_vlm
-    enabled: false
-    min_vram_gb: 6
-    min_ram_gb: 16
-    device: auto
-    model: null
-    version: null
-    module: torus.readers.general_vlm.qwen3_vl_8b
+    module: torus.readers.general_vlm.local_vlm
     capabilities:
       scripts: [latin, devanagari]
       handwriting: true

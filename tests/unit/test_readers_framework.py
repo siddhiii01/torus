@@ -58,7 +58,6 @@ def _hw(
 
 def _extras(**installed: bool) -> dict[str, ExtraStatus]:
     base = {
-        "paddle": ExtraStatus("paddle", False, ("paddle", "paddleocr")),
         "doctr": ExtraStatus("doctr", False, ("doctr",)),
         "vlm": ExtraStatus("vlm", False, ("torch", "transformers")),
         "train": ExtraStatus("train", False, ("accelerate",)),
@@ -294,26 +293,26 @@ def test_registry_skips_not_ready_weights() -> None:
 
 
 def test_registry_lazy_load_only_on_get() -> None:
-    """Disabled paddle entry must not be imported when building the registry."""
+    """Disabled doctr entry must not be imported when building the registry."""
     # Other tests (P5.2) legitimately import the reader module; evict it so this
     # asserts the registry itself does not.
-    for loaded in [m for m in sys.modules if m.startswith("torus.readers.paddle")]:
+    for loaded in [m for m in sys.modules if m.startswith("torus.readers.doctr")]:
         del sys.modules[loaded]
     cfg = ReadersConfig(
         readers=[
             _spec(
-                name="paddle_printed",
-                family="paddle",
+                name="doctr_printed",
+                family="doctr",
                 enabled=False,
-                module="torus.readers.paddle.printed",
+                module="torus.readers.doctr.printed",
             ),
             _spec(name="stub_echo", enabled=True),
         ]
     )
     reg = ReaderRegistry(cfg, hardware=_hw(), extras=_extras())
-    assert "torus.readers.paddle" not in sys.modules
+    assert "torus.readers.doctr" not in sys.modules
     assert reg.get("stub_echo") is not None
-    assert "torus.readers.paddle" not in sys.modules
+    assert "torus.readers.doctr" not in sys.modules
 
 
 # --- runner -----------------------------------------------------------------

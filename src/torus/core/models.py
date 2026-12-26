@@ -57,6 +57,89 @@ class BBox(BaseModel):
         return self
 
 
+# Value read by transcribing a piece of the page; its box is that whole piece.
+TRANSCRIPTION_METHOD = "vlm_page_transcription"
+
+
+class FieldLocalization(BaseModel):
+    """Unconfirmed model localization for one configured field on one page."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    field_key: str = Field(min_length=1)
+    field_label: str = Field(min_length=1)
+    section_id: str = Field(min_length=1, max_length=48, pattern=r"^[a-z0-9_]+$")
+    page_index: int = Field(ge=0)
+    label_bbox: BBox
+    value_bbox: BBox
+    value: str = ""
+    model_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    method: str = Field(min_length=1)
+    reason: str = ""
+    review_status: FieldStatus = FieldStatus.NEEDS_REVIEW
+
+    @model_validator(mode="after")
+    def _plausible_boxes(self) -> FieldLocalization:
+        if self.method == TRANSCRIPTION_METHOD:
+            return self
+        boxes = (self.label_bbox, self.value_bbox)
+        for box in boxes:
+            if box.x1 - box.x0 < 0.003 or box.y1 - box.y0 < 0.003:
+                msg = "localization box is too small"
+                raise ValueError(msg)
+            if (box.x1 - box.x0) * (box.y1 - box.y0) > 0.85:
+                msg = "localization box is suspiciously large"
+                raise ValueError(msg)
+        intersection = max(
+            0.0,
+            min(self.label_bbox.x1, self.value_bbox.x1)
+            - max(self.label_bbox.x0, self.value_bbox.x0),
+        ) * max(
+            0.0,
+            min(self.label_bbox.y1, self.value_bbox.y1)
+            - max(self.label_bbox.y0, self.value_bbox.y0),
+        )
+        smaller_area = min(
+            (self.label_bbox.x1 - self.label_bbox.x0)
+            * (self.label_bbox.y1 - self.label_bbox.y0),
+            (self.value_bbox.x1 - self.value_bbox.x0)
+            * (self.value_bbox.y1 - self.value_bbox.y0),
+        )
+        if smaller_area > 0.0 and intersection / smaller_area > 0.95:
+            msg = "label and value boxes overlap almost entirely"
+            raise ValueError(msg)
+        return self
+
+
+class FieldLocalizationCandidate(BaseModel):
+    """Word- and layout-backed candidate shown to a local VLM selector."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    candidate_id: str = Field(min_length=1)
+    field_key: str = Field(min_length=1)
+    field_label: str = Field(min_length=1)
+    page_index: int = Field(ge=0)
+    label_bbox: BBox
+    value_bbox: BBox
+    value: str = ""
+    word_match_method: str = Field(pattern=r"^matched_(exact|fuzzy)$")
+    word_match_score: float = Field(ge=0.0, le=1.0)
+    open_cv_agreement: bool
+
+
+class FieldLocalizationBatch(BaseModel):
+    """Validated field locations returned from one local model call."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fields: list[FieldLocalization] = Field(default_factory=list)
+    rejected_count: int = Field(default=0, ge=0)
+    rejection_counts: dict[str, int] = Field(default_factory=dict)
+    time_ms: float = Field(default=0.0, ge=0.0)
+    cache_hit: bool = False
+
+
 class LabelAnchor(BaseModel):
     """Optional label that anchors a value region (found at run time)."""
 
@@ -83,11 +166,25 @@ class Page(BaseModel):
 
     _image: Any | None = PrivateAttr(default=None)
     _image_loader: Callable[[], Any] | None = PrivateAttr(default=None)
+    _source_image_version: str = PrivateAttr(default="page_input")
+    _image_revision: int = PrivateAttr(default=0)
+    _image_transforms: list[str] = PrivateAttr(default_factory=list)
 
-    def bind_image(self, image: Any) -> None:
+    def bind_image(
+        self,
+        image: Any,
+        *,
+        source_image_version: str | None = None,
+        transforms: tuple[str, ...] = (),
+    ) -> None:
         """Attach an already-loaded image (tests, in-memory pipelines)."""
+        if source_image_version is not None:
+            self._source_image_version = source_image_version
+        self._image_transforms.extend(transforms)
+        self._image_revision += len(transforms)
         self._image = image
         self._image_loader = None
+        self._attach_image_provenance(image)
 
     def bind_image_loader(self, loader: Callable[[], Any]) -> None:
         """Attach a lazy loader; pixels are fetched on first ``image`` access."""
@@ -95,15 +192,30 @@ class Page(BaseModel):
         self._image = None
 
     @property
+    def image_version(self) -> str:
+        return f"{self._source_image_version}:v{self._image_revision}"
+
+    @property
+    def image_transforms(self) -> tuple[str, ...]:
+        return tuple(self._image_transforms)
+
+    @property
     def image(self) -> Any:
         if self._image is not None:
             return self._image
         if self._image_loader is not None:
             self._image = self._image_loader()
+            self._attach_image_provenance(self._image)
             return self._image
         raise ImageNotLoadedError(
             f"page {self.index} has no image or image loader bound"
         )
+
+    def _attach_image_provenance(self, image: Any) -> None:
+        info = getattr(image, "info", None)
+        if isinstance(info, dict):
+            info["_torus_image_version"] = self.image_version
+            info["_torus_image_transforms"] = self.image_transforms
 
     @property
     def has_image(self) -> bool:
@@ -183,6 +295,9 @@ class Evidence(BaseModel):
     region_id: str = Field(min_length=1)
     page_index: int = Field(ge=0)
     bbox: BBox
+    pdf_label: str | None = None
+    localization_method: str | None = None
+    section_id: str | None = None
 
 
 class ValidationResult(BaseModel):
@@ -267,7 +382,7 @@ class PageTypePrediction(BaseModel):
 class ExtractionResult(BaseModel):
     """Final pipeline output for one document against one template."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", protected_namespaces=())
 
     document_id: str = Field(min_length=1)
     template_id: str = Field(min_length=1)

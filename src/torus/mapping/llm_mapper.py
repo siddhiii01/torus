@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from difflib import SequenceMatcher
 
 from torus.config.schemas import FieldSpec, TemplateConfig
 from torus.core.errors import MappingError
@@ -27,9 +29,21 @@ from torus.core.models import Evidence, FieldValue
 from torus.core.protocols import Row
 from torus.core.types import FieldStatus
 from torus.logging import get_logger
+from torus.mapping.answers import (
+    NOT_APPLICABLE,
+    filler_texts,
+    fits_field,
+    is_unticked_choice,
+)
+from torus.mapping.answers import words as _words
 from torus.mapping.deterministic import decide_direct
 from torus.mapping.llm_client import JsonLlmClient
-from torus.mapping.rows import FieldObservation, PlannedRow, RowPlan
+from torus.mapping.rows import (
+    MAIN_ADDRESS_GROUP,
+    FieldObservation,
+    PlannedRow,
+    RowPlan,
+)
 
 log = get_logger(__name__)
 
@@ -45,6 +59,7 @@ REASON_SELECTED = "llm_selected"
 REASON_COMPOSED = "llm_composed"
 REASON_UNASSIGNED = "unassigned_candidates"
 REASON_LLM_DISABLED = "llm_disabled"
+REASON_NO_USABLE = "no_usable_answer"
 
 _STATUS_RANK = {
     FieldStatus.CONFIRMED: 3,
@@ -52,6 +67,7 @@ _STATUS_RANK = {
     FieldStatus.NEEDS_REVIEW: 1,
     FieldStatus.NOT_FOUND: 0,
 }
+MULTIPLE_VALUES_SEPARATOR = " | "
 _TOKEN = re.compile(r"\w+")
 
 _SYSTEM_PROMPT = (
@@ -145,7 +161,18 @@ class LlmFieldMapper:
         unassigned: dict[str, str] = {}
         for item in plan.unassigned:
             unassigned.setdefault(item.observation.column_key, item.reason)
-        return [self._map_row(row, template, unassigned) for row in plan.rows]
+        rows: list[Row] = []
+        main: dict[int | None, Row] = {}
+        for planned in plan.rows:
+            row = self._map_row(planned, template, unassigned)
+            if planned.address_group == MAIN_ADDRESS_GROUP:
+                main[planned.person_index] = row
+            elif planned.address_group is not None and planned.person_index in main:
+                # Copied, never decided again: the main row saw all the evidence.
+                first = main[planned.person_index]
+                row = {**row, **{k: first[k] for k in template.repeat_on_address_rows}}
+            rows.append(row)
+        return rows
 
     def _map_row(
         self,
@@ -155,8 +182,28 @@ class LlmFieldMapper:
     ) -> Row:
         result: Row = {}
         direct: dict[str, FieldValue] = {}
+        chosen: dict[str, list[FieldObservation]] = {}
+        notes: dict[str, str] = {}
+        fields = template.scored_fields()
+        filler = filler_texts(
+            (spec, item) for spec in fields for item in row.values.get(spec.key, [])
+        )
+        # An extra address row is about that section; nothing there is secondary.
+        own_block = row.address_group not in (None, MAIN_ADDRESS_GROUP)
+        for spec in fields:
+            found = row.values.get(spec.key, [])
+            if found:
+                chosen[spec.key], notes[spec.key] = _prefer(
+                    spec, template, found, filler, own_block=own_block
+                )
+        row = row.model_copy(update={"values": {**row.values, **chosen}})
         for spec in template.scored_fields():
-            decided = decide_direct(spec, row.values.get(spec.key, []))
+            candidates = row.values.get(spec.key, [])
+            conflict = _conflict_value(spec.key, candidates)
+            if conflict is not None:
+                direct[spec.key] = conflict
+                continue
+            decided = decide_direct(spec, candidates)
             if decided is not None:
                 direct[spec.key] = decided
         asked = [
@@ -169,12 +216,22 @@ class LlmFieldMapper:
             candidates = row.values.get(spec.key, [])
             if spec.key in direct:
                 result[spec.key] = direct[spec.key]
+            elif not candidates and spec.key in chosen:
+                # Something was read there, so "not found" would be untrue.
+                result[spec.key] = _review(spec.key, REASON_NO_USABLE)
             elif not candidates:
                 result[spec.key] = _empty(spec.key, unassigned.get(spec.key))
             elif failure is not None:
                 result[spec.key] = _review(spec.key, failure)
             else:
                 result[spec.key] = _resolve(spec.key, candidates, answers.get(spec.key))
+            if note := notes.get(spec.key):
+                value = result[spec.key]
+                result[spec.key] = value.model_copy(
+                    update={
+                        "reason": f"{value.reason}; {note}" if value.reason else note
+                    }
+                )
         return result
 
     def _ask(
@@ -213,6 +270,131 @@ def _empty(key: str, unassigned_reason: str | None) -> FieldValue:
         status=FieldStatus.NOT_FOUND,
         confidence=0.0,
         reason=REASON_NO_CANDIDATES,
+    )
+
+
+def _prefer(
+    spec: FieldSpec,
+    template: TemplateConfig,
+    found: list[FieldObservation],
+    filler: set[tuple[int, str]],
+    *,
+    own_block: bool = False,
+) -> tuple[list[FieldObservation], str]:
+    """The main observations, and a note naming every value left out of the cell."""
+
+    def usable(item: FieldObservation) -> bool:
+        return not (
+            item.doubtful_page
+            or is_unticked_choice(item.text)
+            or (item.page_index, _words(item.text)) in filler
+        )
+
+    def secondary(item: FieldObservation) -> bool:
+        if own_block:
+            return False
+        section = _words(item.section_id or "")
+        return any(_words(word) in section for word in template.secondary_sections)
+
+    answers = [item for item in found if usable(item)]
+    if not answers:
+        return [], "NOT USED: " + _listing(found)
+    kept = [item for item in answers if not secondary(item)]
+    note = ""
+    if not kept:
+        kept = answers
+        sections = sorted({item.section_id or "" for item in answers})
+        note = f"ONLY IN SECTION {', '.join(sections)}: may not be the applicant's"
+    # "NA" in one place does not compete with a real answer in another.
+    kept = [item for item in kept if _words(item.text) not in NOT_APPLICABLE] or kept
+    # Quality before quantity: junk read twice must not beat one sound answer.
+    kept = [item for item in kept if fits_field(spec, item.text)] or kept
+    kept = [
+        item
+        for item in kept
+        if item.validator_results and all(r.passed for r in item.validator_results)
+    ] or kept
+    if spec.labels_in_order and spec.synonyms:
+        ranks = [_label_rank(item.pdf_label or "", spec.synonyms) for item in kept]
+        kept = [
+            item for item, rank in zip(kept, ranks, strict=True) if rank == min(ranks)
+        ]
+    winner = _most_read(kept)
+    if winner is not None:
+        kept = [item for item in kept if item.text == winner[0]]
+        note = "; ".join(filter(None, [note, f"READ THE SAME {winner[1]} TIMES"]))
+    main = {_normalise(item.text) for item in kept}
+    others = [item for item in found if _normalise(item.text) not in main]
+    if others:
+        note = "; ".join(filter(None, [note, "ALSO ON PAGE: " + _listing(others)]))
+    return kept, note
+
+
+def _listing(items: Sequence[FieldObservation]) -> str:
+    """Each different text once, with where it was read."""
+    texts = {
+        _normalise(item.text): f"p{item.page_index + 1} {item.section_id or ''} "
+        f"{item.pdf_label or ''}: "
+        f"{item.text}"
+        for item in items
+    }
+    return "; ".join(texts.values())
+
+
+def _most_read(items: Sequence[FieldObservation]) -> tuple[str, int] | None:
+    """The answer read more often than any other, with its count; None on a tie.
+
+    Spaces and punctuation do not make two answers different, but the text
+    returned is always one that was read, never an edited one.
+    """
+    counts = Counter(_words(item.text).replace(" ", "") for item in items)
+    ranked = counts.most_common(2)
+    runner_up = ranked[1][1] if len(ranked) > 1 else 1
+    if not ranked or ranked[0][1] <= runner_up:
+        return None
+    texts = Counter(
+        item.text
+        for item in items
+        if _words(item.text).replace(" ", "") == ranked[0][0]
+    )
+    return texts.most_common(1)[0][0], ranked[0][1]
+
+
+def _label_rank(label: str, ordered: Sequence[str]) -> int:
+    """Position of the configured label closest to the printed one."""
+    scores = [
+        SequenceMatcher(None, _words(label), _words(known)).ratio() for known in ordered
+    ]
+    return scores.index(max(scores))
+
+
+def _conflict_value(
+    key: str, candidates: Sequence[FieldObservation]
+) -> FieldValue | None:
+    distinct: dict[str, FieldObservation] = {}
+    # A value that failed its check is not a real alternative to one that passed.
+    valid = [c for c in candidates if all(r.passed for r in c.validator_results)]
+    for candidate in valid or candidates:
+        distinct.setdefault(_normalise(candidate.text), candidate)
+    if len(distinct) < 2:
+        return None
+    alternatives = list(distinct.values())
+    details = "; ".join(
+        f"p{item.page_index + 1} {item.section_id or item.region_id} "
+        f"{item.pdf_label or ''}: {item.text}"
+        for item in alternatives
+    )
+    confidence = min(item.confidence for item in alternatives)
+    evidence = [_evidence(item) for item in alternatives]
+    return FieldValue(
+        column_key=key,
+        # Every value found, for a person to choose from; never picked here.
+        value=MULTIPLE_VALUES_SEPARATOR.join(item.text for item in alternatives),
+        status=FieldStatus.NEEDS_REVIEW,
+        confidence=confidence,
+        evidence=evidence,
+        validator_results=[r for item in alternatives for r in item.validator_results],
+        reason=f"CONFLICT: {details}",
     )
 
 
@@ -293,4 +475,11 @@ def _supported(value: str, cited: Sequence[FieldObservation]) -> bool:
 
 
 def _evidence(obs: FieldObservation) -> Evidence:
-    return Evidence(region_id=obs.region_id, page_index=obs.page_index, bbox=obs.bbox)
+    return Evidence(
+        region_id=obs.region_id,
+        page_index=obs.page_index,
+        bbox=obs.bbox,
+        pdf_label=obs.pdf_label,
+        localization_method=obs.localization_method,
+        section_id=obs.section_id,
+    )

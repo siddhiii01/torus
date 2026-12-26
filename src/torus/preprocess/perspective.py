@@ -157,7 +157,13 @@ def apply_perspective(
         )
 
     warped = warp_perspective(page.image, detected.source_quad)
-    page.bind_image(warped)
+    page.bind_image(
+        warped,
+        transforms=(
+            f"perspective_warp_source_quad:{detected.source_quad!r}",
+            "convert_mode:RGB",
+        ),
+    )
     page.width = warped.size[0]
     page.height = warped.size[1]
     return PerspectiveResult(

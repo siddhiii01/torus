@@ -1,4 +1,4 @@
-"""Shared pieces for the classic OCR readers (Tesseract, PaddleOCR, docTR).
+"""Shared pieces for the classic OCR readers (Tesseract, docTR).
 
 ``Reading`` (core) carries only text plus optional scores. Word boxes live on
 ``OcrWord`` and are exposed through each reader's ``read_words()``; the core
@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from torus.config.schemas import ReaderSpec
+from torus.core.crop import CropSpec
 from torus.core.models import BBox, ReaderCaps, ReadHint, Reading, Region
-from torus.readers.crop_hash import pixel_box
 
 
 @dataclass(frozen=True)
@@ -52,10 +52,10 @@ def crop_region(image: Any, region: Region) -> CropView:
     if page_w <= 0 or page_h <= 0:
         msg = "image has no pixels"
         raise ValueError(msg)
-    x0, y0, x1, y1 = pixel_box((page_w, page_h), region.bbox)
+    spec = CropSpec.from_image(image, region.bbox, output_mode="RGB")
     return CropView(
-        image=crop((x0, y0, x1, y1)).convert("RGB"),
-        origin=(x0, y0),
+        image=spec.crop(image),
+        origin=(spec.pixel_box[0], spec.pixel_box[1]),
         page_size=(page_w, page_h),
     )
 

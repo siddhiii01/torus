@@ -7,7 +7,6 @@ from dataclasses import dataclass
 
 # Extra name → marker modules. An extra is "installed" when every marker imports.
 EXTRA_MARKERS: dict[str, tuple[str, ...]] = {
-    "paddle": ("paddle", "paddleocr"),
     "doctr": ("doctr",),
     "vlm": ("torch", "transformers"),
     "train": ("accelerate", "datasets", "peft"),
@@ -17,7 +16,6 @@ EXTRA_MARKERS: dict[str, tuple[str, ...]] = {
 # Reader family → required pyproject extra (None = base install is enough).
 FAMILY_EXTRA: dict[str, str | None] = {
     "stub": None,
-    "paddle": "paddle",
     "doctr": "doctr",
     "vlm": "vlm",
     # Local-server document VLMs (P5.3); stdlib HTTP, no pip extra.

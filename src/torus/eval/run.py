@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from torus.config import default_config_dir, load_config, load_template
+from torus.config import default_config_dir, load_config
 from torus.config.schemas import TemplateConfig, TorusConfig
 from torus.core.errors import ConfigError, EvalError
 from torus.core.types import FieldStatus
@@ -576,12 +576,3 @@ def run_location_evaluation(
         cases=tuple(case_results),
         skipped_missing_pred=tuple(skipped),
     )
-
-
-def load_template_by_id(
-    template_id: str, *, config_dir: Path | None = None
-) -> TemplateConfig:
-    """Load one template YAML by id (helper for tests and promote)."""
-    root = Path(config_dir) if config_dir else default_config_dir()
-    path = root / "templates" / f"{template_id}.yaml"
-    return load_template(path)

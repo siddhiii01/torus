@@ -61,7 +61,7 @@
     "florence2_base"
   ],
   "notes": {
-    "hardware": "TrOCR/Florence-2 are the PLAN.md step-5 local path. Qwen2-VL stays last-resort / bigger machine.",
+    "hardware": "TrOCR/Florence-2 are the PLAN.md step-5 local path.",
     "city_state_path": "PIN recovered → lookup city/state → skip VLM. PIN missing → ink check → VLM → vocab gate. Dual-reader consensus is a later escalate, not the core fix.",
     "bakeoff": "layout vs layout+digit_crop vs layout+digit_crop+crop_vlm_on_fn_only. Keep VLM only if micro-F1 rises without precision drop."
   }

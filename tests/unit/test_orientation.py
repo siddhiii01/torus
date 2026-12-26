@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from PIL import Image, ImageDraw
 
 from torus.core.types import OrientationDegrees
 from torus.preprocess.orientation import (
     OrientationResult,
     _candidates_for_reading,
+    _orientation_text_score,
     _rotate_cw,
     classic_orientation,
     classifier_orientation,
@@ -74,6 +77,63 @@ def test_detect_orientation_result_shape() -> None:
     assert len(result.candidates_for_reading) >= 1
     for degrees in result.candidates_for_reading:
         assert degrees in (0, 90, 180, 270)
+
+
+def test_ocr_vocabulary_scoring_uses_local_tesseract_words(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("torus.preprocess.orientation.find_binary", lambda: "tesseract")
+    monkeypatch.setattr(
+        "torus.preprocess.orientation.subprocess.run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=b"Applicant name and date of birth",
+        ),
+    )
+
+    score = _orientation_text_score(
+        _text_page(), 0, ("Applicant Name", "Date of birth", "Mobile number")
+    )
+
+    assert score == 4
+
+
+def test_orientation_requires_clear_ocr_margin_before_rotating(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "torus.preprocess.orientation.classic_orientation", lambda _image: (180, 0.9)
+    )
+    monkeypatch.setattr(
+        "torus.preprocess.orientation.classifier_orientation",
+        lambda _image: (0, 0.9),
+    )
+    monkeypatch.setattr(
+        "torus.preprocess.orientation._orientation_text_score",
+        lambda _image, orientation, _vocabulary: 4 if orientation == 180 else 3,
+    )
+
+    result = detect_orientation(_text_page(), vocabulary=("applicant", "name"))
+
+    assert result.agreed is False
+    assert result.candidates_for_reading == (0, 180)
+
+
+def test_orientation_does_not_rotate_when_ocr_is_unavailable(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "torus.preprocess.orientation.classic_orientation", lambda _image: (180, 0.9)
+    )
+    monkeypatch.setattr(
+        "torus.preprocess.orientation.classifier_orientation",
+        lambda _image: (0, 0.9),
+    )
+    monkeypatch.setattr(
+        "torus.preprocess.orientation._orientation_text_score",
+        lambda _image, _orientation, _vocabulary: None,
+    )
+
+    result = detect_orientation(_text_page(), vocabulary=("applicant", "name"))
+
+    assert result.agreed is False
+    assert result.candidates_for_reading == (0, 180)
 
 
 def test_forced_disagreement_exposes_both_candidates() -> None:

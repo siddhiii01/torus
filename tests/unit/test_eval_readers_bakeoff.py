@@ -168,8 +168,11 @@ def test_unknown_reader_is_a_clear_error(tmp_path: Path) -> None:
 
 
 def test_cli_runs_with_real_registry_and_skips_unrunnable_readers(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("TORUS_MODEL_DIR", str(tmp_path / "no-models"))
     data = build_mini_testset(tmp_path / "data")
     code = eval_main(
         [
@@ -183,11 +186,11 @@ def test_cli_runs_with_real_registry_and_skips_unrunnable_readers(
             "--reader",
             "stub_echo",
             "--reader",
-            "olmocr",  # needs 16 GB VRAM / a server: must skip, not crash
+            "char_cell",  # weights absent: must skip, not crash
         ]
     )
     assert code == 0
     assert "readers_skipped=1" in capsys.readouterr().out
     report = json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))
-    assert "olmocr" in report["readers_skipped"]
+    assert "char_cell" in report["readers_skipped"]
     assert report["readers_run"] == ["stub_echo"]

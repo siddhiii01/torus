@@ -46,7 +46,7 @@ def test_three_synthetic_invoices_fill_the_template(
     assert values == {k: v for k, _h, _s, v in _DEFS}
 
 
-def test_fields_are_not_searched_on_other_page_types(
+def test_fields_fallback_to_other_page_types_when_no_preferred_match(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = load_config()
@@ -54,5 +54,5 @@ def test_fields_are_not_searched_on_other_page_types(
     cfg = cfg.model_copy(
         update={"templates": {"onboard_v1": cfg.template("invoice_v1")}}
     )
-    values, _ = _run_page(cfg, page, tmp_path, monkeypatch)  # classifier -> "other"
-    assert values == {}
+    values, _ = _run_page(cfg, page, tmp_path, monkeypatch, page_type="other")
+    assert values == {k: v for k, _h, _s, v in _DEFS}

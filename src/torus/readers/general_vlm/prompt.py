@@ -17,6 +17,14 @@ _SYSTEM = (
     "cannot see; if the crop is empty or illegible, output nothing."
 )
 
+_STRUCTURED_SYSTEM = (
+    "You are an offline OCR engine. You are shown one cropped field image. "
+    "Transcribe exactly the visible text. Never complete, correct or guess "
+    "characters you cannot see. If the crop is empty or illegible, use null. "
+    'Return only a JSON object with one key, "text", whose value is a string '
+    "or null."
+)
+
 _CHARSET_RULES = {
     Charset.DIGITS: "digits 0-9 only",
     Charset.LETTERS: "letters only (no digits)",
@@ -55,3 +63,13 @@ def build_messages(hint: ReadHint) -> list[dict[str, str]]:
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": user},
     ]
+
+
+def build_structured_messages(hint: ReadHint) -> list[dict[str, str]]:
+    """Build the one-field JSON transcription prompt."""
+    messages = build_messages(hint)
+    messages[0] = {"role": "system", "content": _STRUCTURED_SYSTEM}
+    messages[1]["content"] += (
+        '\nReturn {"text": "..."} or {"text": null} if illegible.'
+    )
+    return messages

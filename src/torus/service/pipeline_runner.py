@@ -21,6 +21,7 @@ from torus.config.schemas import TorusConfig
 from torus.consensus.calibrate import Calibrator
 from torus.core.models import ExtractionResult
 from torus.doctor.weights import model_dir
+from torus.layout.embed import LabelEmbedder
 from torus.output.excel import write_blank_template, write_workbook
 from torus.readers import ReaderRegistry, ReaderRunner
 from torus.service.errors import ServiceError
@@ -42,9 +43,11 @@ class PipelineStageRunner:
         config: TorusConfig,
         *,
         calibrator: Calibrator | None = None,
+        label_embedder: LabelEmbedder | None = None,
     ) -> None:
         self._config = config
         self._calibrator = calibrator
+        self._label_embedder = label_embedder
         self._runner = ReaderRunner(ReaderRegistry(config.readers))
         self._llm = default_llm_client(config)
 
@@ -64,9 +67,14 @@ class PipelineStageRunner:
             run_ctx = RunContext(
                 config=self._config,
                 template=template,
-                readers=RunnerReaders(self._runner),
+                readers=RunnerReaders(
+                    self._runner,
+                    self._config.pipeline.layout.vision_localization,
+                    self._config.pipeline.preprocess,
+                ),
                 llm_client=self._llm,
                 calibrator=self._calibrator,
+                label_embedder=self._label_embedder,
             )
             result = process_file(ctx.source_path, run_ctx)
             result_json.write_text(result.model_dump_json(), encoding="utf-8")

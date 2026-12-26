@@ -6,6 +6,7 @@ from torus.preprocess.blank import (
     count_text_like_components,
     detect_blank,
     flag_blank_pages,
+    looks_empty,
 )
 from torus.preprocess.crop import CropResult, apply_crop, crop_image, detect_content_box
 from torus.preprocess.deskew import (
@@ -73,6 +74,7 @@ __all__ = [
     "detect_perspective",
     "detect_skew",
     "flag_blank_pages",
+    "looks_empty",
     "measure_blur",
     "measure_page_contrast",
     "measure_resolution",

@@ -16,6 +16,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
 from torus.config.schemas import LayoutCombConfig
+from torus.core.crop import CropSpec
 from torus.core.models import BBox, Region
 from torus.core.types import RegionKind
 from torus.layout.geometry import bbox_iou, pixel_to_norm_bbox
@@ -105,12 +106,11 @@ def inpaint_comb_lines(
     perpendicular to the ruling are kept out of the inpaint mask.
     """
     cfg = config if config is not None else LayoutCombConfig()
-    rgb = cast(RgbU8, np.asarray(image.convert("RGB")))
-    height, width = rgb.shape[:2]
-    x0, y0, x1, y1 = _norm_to_pixel(comb.bbox, width, height)
-    crop = rgb[y0:y1, x0:x1].copy()
+    spec = CropSpec.from_image(image, comb.bbox, output_mode="RGB")
+    crop_image = cast(Image.Image, spec.crop(image))
+    crop = cast(RgbU8, np.asarray(crop_image))
     if crop.size == 0:
-        return Image.fromarray(crop)
+        return crop_image
 
     gray = cast(GrayU8, cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY))
     ink = _ink_mask(gray, cfg.ink_threshold)
@@ -124,13 +124,21 @@ def inpaint_comb_lines(
         horizontal_mask=thin_h,
     )
     if int(np.count_nonzero(protected)) == 0:
-        return Image.fromarray(crop)
+        return crop_image
 
     cleaned = cast(
         RgbU8,
         cv2.inpaint(crop, protected, cfg.inpaint_radius, cv2.INPAINT_TELEA),
     )
-    return Image.fromarray(cleaned)
+    result = Image.fromarray(cleaned)
+    result.info.update(crop_image.info)
+    result.info["_torus_image_version"] = f"{spec.source_image_version}:comb_inpaint"
+    result.info["_torus_image_transforms"] = (
+        *spec.source_transforms,
+        *spec.transforms,
+        "comb_line_inpaint",
+    )
+    return result
 
 
 def process_comb(
@@ -458,11 +466,7 @@ def _make_cell(
 
 
 def _norm_to_pixel(bbox: BBox, width: int, height: int) -> PixelBox:
-    x0 = int(max(0, min(width - 1, round(bbox.x0 * width))))
-    y0 = int(max(0, min(height - 1, round(bbox.y0 * height))))
-    x1 = int(max(x0 + 1, min(width, round(bbox.x1 * width))))
-    y1 = int(max(y0 + 1, min(height, round(bbox.y1 * height))))
-    return (x0, y0, x1, y1)
+    return CropSpec.from_bbox(image_size=(width, height), bbox=bbox).pixel_box
 
 
 def _nms_boxes(boxes: list[PixelBox], *, iou: float) -> list[PixelBox]:

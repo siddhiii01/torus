@@ -95,18 +95,6 @@ def _installed(*modules: str) -> bool:
     return all(importlib.util.find_spec(m) is not None for m in modules)
 
 
-@pytest.mark.skipif(not _installed("paddle", "paddleocr"), reason="paddle extra absent")
-def test_paddle_reads_synthetic_printed_crop() -> None:
-    spec = _spec(
-        "paddle_printed", "paddle", "torus.readers.paddle.printed", per_char=False
-    )
-    reader = instantiate_reader(spec, device=DeviceKind.CPU)
-    reading = reader.read(_printed_crop("HELLO 2024"), _region(), ReadHint())
-    assert reading.error is None
-    assert reading.text.replace(" ", "").upper() == "HELLO2024"
-    assert reading.char_confidences is None
-
-
 @pytest.mark.skipif(not _installed("doctr", "torch"), reason="doctr extra absent")
 def test_doctr_reads_synthetic_printed_crop() -> None:
     spec = _spec(

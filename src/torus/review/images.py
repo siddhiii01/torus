@@ -10,6 +10,7 @@ import io
 from collections.abc import Sequence
 from typing import Any
 
+from torus.core.crop import CropSpec
 from torus.core.models import BBox
 
 _MAX_CROP_SIDE = 900
@@ -35,24 +36,16 @@ def _fit(image: Any, max_side: int) -> Any:
     return image.resize(size, Image.Resampling.LANCZOS)
 
 
-def _pixel_box(box: BBox, width: int, height: int) -> tuple[int, int, int, int]:
-    x0 = int(box.x0 * width)
-    y0 = int(box.y0 * height)
-    x1 = max(x0 + 1, round(box.x1 * width))
-    y1 = max(y0 + 1, round(box.y1 * height))
-    return x0, y0, min(x1, width), min(y1, height)
-
-
 def crop_png(image: Any, box: BBox, *, pad: float = 0.01) -> bytes:
     """PNG of ``box`` with ``pad`` (fraction of page) of context on each side."""
-    padded = BBox(
-        x0=max(0.0, box.x0 - pad),
-        y0=max(0.0, box.y0 - pad),
-        x1=min(1.0, box.x1 + pad),
-        y1=min(1.0, box.y1 + pad),
+    spec = CropSpec.from_image(
+        image,
+        box,
+        padding_fraction=pad,
+        output_mode="RGB",
+        max_side=_MAX_CROP_SIDE,
     )
-    left, top, right, bottom = _pixel_box(padded, image.width, image.height)
-    return _to_png(_fit(image.crop((left, top, right, bottom)), _MAX_CROP_SIDE))
+    return _to_png(spec.crop(image))
 
 
 def page_png(
@@ -71,10 +64,16 @@ def page_png(
     draw = ImageDraw.Draw(scaled)
     for box in others:
         draw.rectangle(
-            _pixel_box(box, scaled.width, scaled.height), outline=_OTHER, width=2
+            CropSpec.from_bbox(
+                image_size=(scaled.width, scaled.height), bbox=box
+            ).pixel_box,
+            outline=_OTHER,
+            width=2,
         )
     draw.rectangle(
-        _pixel_box(highlight, scaled.width, scaled.height),
+        CropSpec.from_bbox(
+            image_size=(scaled.width, scaled.height), bbox=highlight
+        ).pixel_box,
         outline=_HIGHLIGHT,
         width=3,
     )

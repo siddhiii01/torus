@@ -1,8 +1,8 @@
 """Metadata-only logger with redaction.
 
-Logs carry pipeline metadata only: file hash, page count, reader name,
-timings, confidence summaries, status codes, and similar keys. Document
-text, OCR output, field values and other content are redacted by default.
+Logs carry pipeline metadata only: page counts, reader name, timings,
+confidence summaries, status codes, and similar keys. Document text, OCR
+output, field values and other content are redacted by default.
 
 Use::
 
@@ -11,8 +11,7 @@ Use::
     log = get_logger(__name__)
     log.info(
         "reader_finished",
-        document_id=doc_id,
-        reader_name="paddle",
+        reader_name="tesseract",
         duration_ms=12.5,
         page_count=3,
     )
@@ -31,6 +30,7 @@ REDACTED: Final[str] = "[REDACTED]"
 ALLOWED_METADATA_KEYS: Final[frozenset[str]] = frozenset(
     {
         "agreeing_readers",
+        "api_route",
         "classifier_name",
         "config_hash",
         "confidence",
@@ -41,17 +41,44 @@ ALLOWED_METADATA_KEYS: Final[frozenset[str]] = frozenset(
         "duration_s",
         "error_code",
         "error_type",
+        "exception_category",
         "field_key",
         "file_hash",
         "model_version",
+        "model_id",
+        "http_status",
+        "image_included",
         "page_count",
         "page_index",
+        "page_number",
         "page_type",
+        "rendered",
+        "blank_skipped",
+        "orientation_applied",
+        "ocr_attempted",
+        "ocr_completed",
+        "ocr_word_count",
+        "outcome",
+        "reason_code",
+        "count",
+        "reader_agreement",
+        "agreeing_reader_count",
+        "configured_timeout_s",
+        "configured_fields",
+        "localized_fields",
+        "rejected_items",
+        "time_ms",
+        "has_value",
+        "passed",
+        "failed",
+        "parse_outcome",
         "reader_count",
         "reader_name",
         "reader_version",
         "region_id",
         "region_kind",
+        "sanitized_error",
+        "endpoint_scope",
         "stage",
         "status",
         "status_code",

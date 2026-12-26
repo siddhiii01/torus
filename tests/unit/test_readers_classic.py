@@ -1,6 +1,6 @@
 """Unit tests for the classic OCR readers (P5.2). No OCR engine is required.
 
-Paddle and docTR are exercised through injected fake engines; the Tesseract
+docTR is exercised through an injected fake engine; the Tesseract
 hOCR parser is exercised on a synthetic hOCR string.
 """
 
@@ -29,7 +29,6 @@ from torus.readers.classic.common import (
 from torus.readers.crop_hash import crop_image, pixel_box
 from torus.readers.doctr import printed as doctr_printed
 from torus.readers.load import instantiate_reader
-from torus.readers.paddle import printed as paddle_printed
 from torus.readers.tesseract import printed as tess
 
 
@@ -164,36 +163,7 @@ def test_tesseract_missing_binary_is_a_reader_error(
         tess.create_reader(device="cpu", spec=spec)
 
 
-# --- paddle / doctr via fake engines -----------------------------------------
-
-
-class _FakePaddle:
-    def predict(self, pixels: Any) -> list[dict[str, Any]]:
-        assert pixels.shape[2] == 3
-        return [
-            {
-                "rec_texts": ["hello world", "  "],
-                "rec_scores": [0.8, 0.9],
-                "rec_boxes": [(0, 0, 50, 10), (0, 10, 50, 20)],
-            }
-        ]
-
-
-def test_paddle_reader_maps_lines_to_words_and_page_boxes() -> None:
-    spec = _spec("paddle_printed", "paddle", "torus.readers.paddle.printed")
-    reader = paddle_printed.PrintedReader(spec=spec, engine=_FakePaddle())
-    page = Image.new("RGB", (200, 100), "white")
-    region = _region(0.5, 0.0, 1.0, 1.0)  # crop is x 100..200
-    words = reader.read_words(page, region, ReadHint())
-    assert [w.text for w in words] == ["hello world"]  # blank line dropped
-    assert words[0].bbox == BBox(x0=0.5, y0=0.0, x1=0.75, y1=0.1)
-    reading = reader.read(page, region, ReadHint())
-    assert reading.text == "hello world"
-    assert reading.raw_score == pytest.approx(0.8)
-    assert reading.char_confidences is None  # Paddle reports none: never invented
-    assert reading.reader_name == "paddle_printed"
-    assert reading.reader_version == "t1"
-    assert reading.error is None
+# --- doctr via a fake engine -------------------------------------------------
 
 
 def _doctr_doc(*lines: list[tuple[str, float, Any]]) -> Any:
@@ -223,22 +193,18 @@ def test_doctr_reader_maps_words_lines_and_scores() -> None:
     assert reading.char_confidences is None
 
 
-def test_paddle_and_doctr_skip_when_extra_missing(
+def test_doctr_skips_when_extra_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
-    for module, family in (
-        ("torus.readers.paddle.printed", "paddle"),
-        ("torus.readers.doctr.printed", "doctr"),
-    ):
-        spec = _spec(f"{family}_printed", family, module)
-        with pytest.raises(ReaderError, match="not installed"):
-            instantiate_reader(spec, device=DeviceKind.CPU)
+    spec = _spec("doctr_printed", "doctr", "torus.readers.doctr.printed")
+    with pytest.raises(ReaderError, match="not installed"):
+        instantiate_reader(spec, device=DeviceKind.CPU)
 
 
 def test_non_image_input_is_a_soft_error_not_a_crash() -> None:
-    spec = _spec("paddle_printed", "paddle", "torus.readers.paddle.printed")
-    reader = paddle_printed.PrintedReader(spec=spec, engine=_FakePaddle())
+    spec = _spec("doctr_printed", "doctr", "torus.readers.doctr.printed")
+    reader = doctr_printed.PrintedReader(spec=spec, predictor=lambda images: None)
     with pytest.raises(TypeError):
         reader.read(object(), _region(), ReadHint())  # runner converts to Reading.error
 
@@ -246,10 +212,9 @@ def test_non_image_input_is_a_soft_error_not_a_crash() -> None:
 def test_shipped_config_lists_classic_readers_disabled_and_honest_caps() -> None:
     cfg = load_readers(default_config_dir() / "readers.yaml")
     by_name = {r.name: r for r in cfg.readers}
-    for name in ("paddle_printed", "doctr_printed", "tesseract_printed"):
+    for name in ("doctr_printed", "tesseract_printed"):
         assert by_name[name].enabled is False  # enabled only after the bake-off
         assert by_name[name].module is not None
-    # Only Tesseract (hOCR) exposes per-character scores among the three.
+    # Only Tesseract (hOCR) exposes per-character scores among them.
     assert by_name["tesseract_printed"].capabilities.per_char_confidence is True
-    assert by_name["paddle_printed"].capabilities.per_char_confidence is False
     assert by_name["doctr_printed"].capabilities.per_char_confidence is False

@@ -15,9 +15,12 @@ from torus.preprocess.orientation import OrientationResult
 
 
 @pytest.mark.parametrize("degrees", [0, 90, 180, 270])
-def test_orientation_detects_printed_form_rotation(degrees: int) -> None:
+def test_orientation_detects_printed_form_rotation(
+    degrees: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     synth = generate_rotated(seed=11, degrees=degrees)  # type: ignore[arg-type]
-    result = detect_orientation(synth.image)
+    _score_as_upright(monkeypatch, degrees)
+    result = detect_orientation(synth.image, vocabulary=("application form",))
     assert result.classic == degrees
     assert result.classifier == degrees
     assert result.agreed is True
@@ -25,18 +28,24 @@ def test_orientation_detects_printed_form_rotation(degrees: int) -> None:
 
 
 @pytest.mark.parametrize("degrees", [0, 90, 180, 270])
-def test_orientation_detects_handwriting_rotation(degrees: int) -> None:
+def test_orientation_detects_handwriting_rotation(
+    degrees: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     base = generate_handwriting_page(seed=21)
     synth = generate_rotated(seed=21, degrees=degrees, base=base)  # type: ignore[arg-type]
-    result = detect_orientation(synth.image)
+    _score_as_upright(monkeypatch, degrees)
+    result = detect_orientation(synth.image, vocabulary=("application form",))
     assert result.classic == degrees
     assert result.classifier == degrees
     assert result.agreed is True
 
 
 @pytest.mark.parametrize("degrees", [90, 180, 270])
-def test_apply_orientation_uprights_when_agreed(degrees: int) -> None:
+def test_apply_orientation_uprights_when_agreed(
+    degrees: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     synth = generate_rotated(seed=31, degrees=degrees)  # type: ignore[arg-type]
+    _score_as_upright(monkeypatch, degrees)
     page = Page(
         index=0,
         width=synth.width,
@@ -45,7 +54,7 @@ def test_apply_orientation_uprights_when_agreed(degrees: int) -> None:
         rotated=False,
     )
     page.bind_image(synth.image.copy())
-    result = detect_orientation(page.image)
+    result = detect_orientation(page.image, vocabulary=("application form",))
     assert result.agreed is True
     assert result.classic == degrees
 
@@ -58,6 +67,13 @@ def test_apply_orientation_uprights_when_agreed(degrees: int) -> None:
     assert page.width == base.width
     assert page.height == base.height
     assert page.image.size == (base.width, base.height)
+
+
+def _score_as_upright(monkeypatch: pytest.MonkeyPatch, degrees: int) -> None:
+    monkeypatch.setattr(
+        "torus.preprocess.orientation._orientation_text_score",
+        lambda _image, orientation, _vocabulary: 4 if orientation == degrees else 0,
+    )
 
 
 def test_apply_orientation_skips_pixels_when_disagreed() -> None:

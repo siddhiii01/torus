@@ -11,8 +11,8 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
+from torus.core.crop import CropSpec
 from torus.core.models import Region
-from torus.readers.crop_hash import pixel_box
 
 GrayF32 = NDArray[np.float32]
 VecF32 = NDArray[np.float32]
@@ -33,8 +33,8 @@ def crop_region(image: Any, region: Region) -> Image.Image:
     if page_w <= 0 or page_h <= 0:
         msg = "image has no pixels"
         raise ValueError(msg)
-    x0, y0, x1, y1 = pixel_box((page_w, page_h), region.bbox)
-    return cast(Image.Image, crop((x0, y0, x1, y1)).convert("RGB"))
+    spec = CropSpec.from_image(image, region.bbox, output_mode="RGB")
+    return cast(Image.Image, spec.crop(image))
 
 
 def to_ink_array(image: Image.Image) -> GrayF32:

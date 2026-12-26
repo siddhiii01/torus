@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from torus.core.crop import CropSpec
 from torus.core.errors import TorusError
 from torus.core.models import BBox
 from torus.review.bundle import load_bundle
@@ -126,14 +127,7 @@ def effective_label(rec: CorrectionRecord, *, include_accepted: bool) -> str | N
 
 def crop_box(image: Any, box: BBox, *, pad: float = 0.0) -> Any:
     """Pixel crop of a normalised box (optionally padded)."""
-    x0 = max(0.0, box.x0 - pad)
-    y0 = max(0.0, box.y0 - pad)
-    x1 = min(1.0, box.x1 + pad)
-    y1 = min(1.0, box.y1 + pad)
-    left, top = int(x0 * image.width), int(y0 * image.height)
-    right = max(left + 1, round(x1 * image.width))
-    bottom = max(top + 1, round(y1 * image.height))
-    return image.crop((left, top, min(right, image.width), min(bottom, image.height)))
+    return CropSpec.from_image(image, box, padding_fraction=pad).crop(image)
 
 
 def default_cell_splitter(image: Any, box: BBox) -> list[Any]:

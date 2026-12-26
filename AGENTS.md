@@ -62,9 +62,9 @@ Code reads config through one typed loader (`torus.config`). Config is validated
 
 - Each stage depends only on the **interfaces** in `torus.core` (the data models and the `Reader`, `PageClassifier`, `Validator`, `FieldMapper` protocols), never on another stage's internals.
 - Readers and models are **plugins**, registered in `config/readers.yaml` and loaded by name. The pipeline must keep working when any optional reader is missing or disabled. Fewer voters means lower confidence, never a crash.
-- Heavy imports (torch, paddle, transformers, vllm) happen **inside** the reader that needs them, never at package import time.
+- Heavy imports (torch, transformers, vllm) happen **inside** the reader that needs them, never at package import time.
 - No network calls in the pipeline except to configured local model servers.
-- Pin dependencies in `pyproject.toml`. Put optional model stacks behind extras (`pip install -e ".[paddle]"`, `".[vlm]"`).
+- Pin dependencies in `pyproject.toml`. Put optional model stacks behind extras (`pip install -e ".[doctr]"`, `".[vlm]"`).
 
 ## 3. Architecture
 

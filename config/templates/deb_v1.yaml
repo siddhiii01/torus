@@ -11,6 +11,12 @@ description: >
   extracted. Critical identity and contact fields require multi-reader
   agreement.
 
+# Sections about someone or somewhere other than the applicant.
+one_person_unless_named: true
+secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference]
+# A clearly read address block under these headings gets its own row.
+address_row_sections: [office]
+repeat_on_address_rows: [customer_name, person_name, gender]
 
 row_key:
   primary:
@@ -148,11 +154,21 @@ fields:
     type: name
     charset: letters
     validators: []
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    labels_in_order: true
+    pdf_labels:
+      - "Name of the Applicant"
+      - "Applicant Name"
+      - "Applicant's name"
+      - "Name as desired on the card"
+      - "First Name"
+      - "Middle Name"
+      - "Last Name"
+      - "Full name and address of the declarant"
 
   - key: person_name
     excel_header: "Name (Borrwer,Co-applicant,Gurantor)"
@@ -161,11 +177,21 @@ fields:
     type: name
     charset: letters
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    labels_in_order: true
+    pdf_labels:
+      - "Name of the Applicant"
+      - "Applicant Name"
+      - "Applicant's name"
+      - "Name as desired on the card"
+      - "First Name"
+      - "Middle Name"
+      - "Last Name"
+      - "Cardmember's Name and Number"
 
   - key: id
     excel_header: "ID"
@@ -179,6 +205,11 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Application ID"
+      - "LOS ID"
+      - "Application Reference No"
+      - "Application No."
 
   - key: constitution
     excel_header: "Constitution ( Individual,Prop Firm, Partnership Firm, LLP,Corporate"
@@ -192,6 +223,12 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Company Type"
+      - "Proprietorship"
+      - "Partnership"
+      - "Private Ltd. Company"
+      - "HUF"
 
   - key: customer_type
     excel_header: "Customer Type ( Coapplicant/Borrower /Partner/Promoter  Guarantor/ Co Gur"
@@ -205,6 +242,10 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Designation"
+      - "Designation of Applicant"
+      - "Job Title (Applicant's Designation)"
 
   - key: tcmbr_code
     excel_header: "TCMBR CODE"
@@ -226,11 +267,13 @@ fields:
     type: enum
     charset: letters
     validators: []
-    look_in: [application_form, id_card]
+    look_in: [application_form, form_continuation, id_card]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Gender"
 
   - key: address_line1
     excel_header: "Address_LINE1"
@@ -239,11 +282,21 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: false
     match: fuzzy
     passthrough: false
+    labels_in_order: true
+    pdf_labels:
+      - "Address 1"
+      - "Building Name"
+      - "Street Name"
+      - "Residence address"
+      - "Residence address with pin code"
+      - "Office address with PIN #"
+      - "Office name and address"
+      - "Address"
 
   - key: address_line2
     excel_header: "Address_LINE2"
@@ -252,11 +305,17 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: false
     match: fuzzy
     passthrough: false
+    labels_in_order: true
+    pdf_labels:
+      - "Address 2"
+      - "Street Name"
+      - "Locality"
+      - "Landmark"
 
   - key: address_line3
     excel_header: "Address_LINE3"
@@ -265,11 +324,16 @@ fields:
     type: address
     charset: any
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: false
     match: fuzzy
     passthrough: false
+    labels_in_order: true
+    pdf_labels:
+      - "Address 3"
+      - "Locality"
+      - "Landmark"
 
   - key: address_state
     excel_header: "Address_STATE"
@@ -278,11 +342,13 @@ fields:
     type: text
     charset: letters
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "State"
 
   - key: address_city
     excel_header: "Address_City"
@@ -291,11 +357,14 @@ fields:
     type: text
     charset: letters
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "City"
+      - "Merchant City"
 
   - key: address_pincode
     excel_header: "Address_PINCode"
@@ -305,11 +374,15 @@ fields:
     charset: digits
     length: 6
     validators: [indian_pin]
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "PIN Code"
+      - "Residence address with pin code"
+      - "Office address with PIN #"
 
   - key: address_type
     excel_header: "Type Of Address (Residence/Office/Workplace)"
@@ -318,12 +391,21 @@ fields:
     type: enum
     charset: alphanumeric
     validators: []
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_address
     critical: true
     match: normalised
     normalize: address_type
     passthrough: false
+    pdf_labels:
+      - "Preferred Mailing Address"
+      - "Current Residence"
+      - "Office"
+      - "Permanent address"
+      - "Business Tele-verification"
+      - "Residence Tele-verification"
+      - "Business Verification Report"
+      - "Residence Verification Report"
 
   - key: address_source
     excel_header: "Address source"
@@ -332,12 +414,19 @@ fields:
     type: enum
     charset: any
     validators: []
-    look_in: [application_form, verification_report, id_card]
+    look_in: [application_form, form_continuation, verification_report, id_card]
     cardinality: per_address
     critical: true
     match: normalised
     normalize: address_source
     passthrough: false
+    pdf_labels:
+      - "Application Form"
+      - "TeleVerification Report"
+      - "Business Verification Report"
+      - "Residence Verification Report"
+      - "DRIVING LICENCE"
+      - "FORM NO. 60"
 
   - key: mobile_no
     excel_header: "Mobile No"
@@ -347,11 +436,14 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Mobile"
+      - "Mobile #"
 
   - key: mobile_no_1
     excel_header: "Mobile No 1"
@@ -361,7 +453,7 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: true
     match: normalised
@@ -375,7 +467,7 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
@@ -389,7 +481,7 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
@@ -403,7 +495,7 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
@@ -417,7 +509,7 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
@@ -430,11 +522,15 @@ fields:
     type: email
     charset: any
     validators: [email]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Preferred e-mail ID"
+      - "e-mail"
+      - "Office e-mail address"
 
   - key: std_code
     excel_header: "STDCode"
@@ -443,11 +539,13 @@ fields:
     type: text
     charset: digits
     validators: []
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "STD Code"
 
   - key: landline_no
     excel_header: "LandlineNo"
@@ -456,11 +554,18 @@ fields:
     type: phone_in
     charset: digits
     validators: [indian_landline]
-    look_in: [application_form, verification_report]
+    look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Tel. No."
+      - "RESIDENCE #"
+      - "Residence phone #"
+      - "OFFICE #"
+      - "Office Phone Nos."
+      - "Office Phone #"
 
   - key: cin
     excel_header: "CIN "
@@ -469,7 +574,7 @@ fields:
     type: text
     charset: alphanumeric
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -482,11 +587,14 @@ fields:
     type: account
     charset: digits
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Account No."
+      - "Savings"
 
   - key: source_of_savings_acc_no
     excel_header: "Source of Savings acc No."
@@ -495,11 +603,14 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Main Bank"
+      - "Bank Details"
 
   - key: dl_no
     excel_header: "DLNo"
@@ -508,11 +619,14 @@ fields:
     type: text
     charset: alphanumeric
     validators: [driving_licence]
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    needs_digit: true
+    pdf_labels:
+      - "Driving Licence No:"
 
   - key: source_of_dl_kyc_id
     excel_header: "Source of DL Kyc ID"
@@ -521,11 +635,14 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "DRIVING LICENCE"
+      - "Driving Licence"
 
   - key: aadhaar_no
     excel_header: "AadhaarNo"
@@ -535,7 +652,7 @@ fields:
     charset: digits
     length: 12
     validators: [aadhaar]
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
     match: normalised
@@ -548,7 +665,7 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
@@ -562,11 +679,15 @@ fields:
     charset: alphanumeric
     length: 10
     validators: [pan]
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "PAN No."
+      - "PAN Form 60"
+      - "FORM NO. 60"
 
   - key: source_of_pan_kyc_id
     excel_header: "Source of Pan Kyc ID"
@@ -575,11 +696,14 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "PAN Card Photocopy"
+      - "FORM NO. 60"
 
   - key: passport
     excel_header: "Passport"
@@ -588,11 +712,14 @@ fields:
     type: text
     charset: alphanumeric
     validators: [passport]
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    needs_digit: true
+    pdf_labels:
+      - "Passport No"
 
   - key: source_of_passport_kyc_id
     excel_header: "Source of Passport Kyc ID"
@@ -601,11 +728,13 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Passport"
 
   - key: voter_id
     excel_header: "VoterId"
@@ -614,11 +743,12 @@ fields:
     type: epic
     charset: alphanumeric
     validators: [epic]
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    needs_digit: true
 
   - key: source_of_voterid_kyc_id
     excel_header: "Source of Voterid Kyc ID"
@@ -627,7 +757,7 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
@@ -640,11 +770,12 @@ fields:
     type: text
     charset: alphanumeric
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
     passthrough: false
+    needs_digit: true
 
   - key: source_of_ration_card_kyc_id
     excel_header: "Source of Ration card Kyc ID"
@@ -653,7 +784,7 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [id_card, application_form]
+    look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
     match: normalised
@@ -666,11 +797,15 @@ fields:
     type: date
     charset: digits
     validators: []
-    look_in: [application_form, id_card]
+    look_in: [application_form, form_continuation, id_card]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Date of Birth"
+      - "DOB (DD/MM/YY)"
+      - "Date of Birth"
 
   - key: remark
     excel_header: "Remark"
@@ -684,6 +819,9 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Remarks"
+      - "Remarks:-"
 
   - key: verification_remark
     excel_header: "Verification remark/ verified with available documents "
@@ -697,6 +835,10 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Remarks if any/Attempts to get through"
+      - "Supervisor Remarks"
+      - "Comments"
 
   - key: sanction_date
     excel_header: "Sanction Date"
@@ -705,11 +847,16 @@ fields:
     type: date
     charset: digits
     validators: []
-    look_in: []
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    output: {not_found_text: "Not found"}
+    pdf_labels:
+      - "Sanction Date"
+      - "Date of Sanction"
+      - "Sanctioned on"
 
   - key: sanction_ticket
     excel_header: "Sanction Ticket/Sanction Advice/ Sanction Letter/Arrangement Letter"
@@ -731,11 +878,15 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form]
+    look_in: [application_form, form_continuation]
     cardinality: per_pack
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "DEUTSCHE BANK GOLD CREDIT CARD"
+      - "Application Form"
+      - "Particulars of transaction"
 
   - key: dpn
     excel_header: "DPN (Loan Facility Remark)"
@@ -770,11 +921,18 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: []
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    output: {not_found_text: "Not found"}
+    pdf_labels:
+      - "Nature of Facility"
+      - "Type of Facility"
+      - "Facility"
+      - "Nature of Loan"
+      - "Type of Loan"
 
   - key: nature_of_facility_system
     excel_header: "Nature of Facility As per System"
@@ -788,6 +946,9 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Product"
+      - "Scheme"
 
   - key: checker_remark
     excel_header: "Checker Remark"
@@ -814,6 +975,11 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Date of verification"
+      - "Date of verification (DD/MM/YYYY)"
+      - "Date Time of Visit(dd/mm/yy.hh:mm am/pm)"
+      - "Date and time of verification"
 
   - key: updation_remarks
     excel_header: "Updation remarks"
@@ -840,6 +1006,12 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Verifier Name"
+      - "Name of executive"
+      - "Name of 1st Approver"
+      - "Name of 2nd Approver"
+      - "Processed by"
 
   - key: checker_status
     excel_header: "Checker Status"
@@ -853,6 +1025,8 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Checks Cleared"
 
   - key: roi
     excel_header: "ROI"
@@ -861,11 +1035,16 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: []
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    output: {not_found_text: "Not found"}
+    pdf_labels:
+      - "Rate of Interest"
+      - "Interest Rate"
+      - "ROI"
 
   - key: page_no_of_roi
     excel_header: "Page No of ROI"
@@ -874,11 +1053,14 @@ fields:
     type: text
     charset: digits
     validators: []
-    look_in: []
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    output: {not_found_text: "Not found"}
+    derived: evidence_page
+    derived_from: roi
 
   - key: page_count
     excel_header: "Page Count of Document"
@@ -892,6 +1074,7 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    derived: page_count
 
   - key: security_value_fmv
     excel_header: "Security value of asset (FMV)"
@@ -952,11 +1135,15 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: fuzzy
     passthrough: false
+    pdf_labels:
+      - "You are"
+      - "Self-employed Business"
+      - "Company Type"
 
   - key: business_industry_type
     excel_header: "Business industry type"
@@ -965,11 +1152,15 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Industry/Sector"
+      - "Nature of Business"
+      - "Main Business"
 
   - key: business_category
     excel_header: "Business category"
@@ -978,11 +1169,15 @@ fields:
     type: text
     charset: any
     validators: []
-    look_in: [application_form, other]
+    look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
     match: normalised
     passthrough: false
+    pdf_labels:
+      - "Company Name"
+      - "Office name and address"
+      - "Category"
 
   - key: location_type
     excel_header: "Location type"
@@ -996,6 +1191,8 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Locality"
 
   - key: type_of_relationship
     excel_header: "Type of Relationship"
@@ -1009,6 +1206,9 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Existing relationship with Deutsche Bank"
+      - "Ritnshp Vintage"
 
   - key: credit_type
     excel_header: "Credit Type"
@@ -1022,6 +1222,9 @@ fields:
     critical: false
     match: exact
     passthrough: true
+    pdf_labels:
+      - "Product"
+      - "Scheme"
 
   - key: tangible_security_type
     excel_header: "Tangible Security Type (Home / House , Land and building,agricultural land,machinary, hypo of stock,machinery)"

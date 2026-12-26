@@ -8,9 +8,9 @@ from typing import Any
 from PIL import Image
 
 from torus.config.schemas import ReaderSpec
+from torus.core.crop import CropSpec
 from torus.core.errors import ReaderError
 from torus.core.models import ReaderCaps, ReadHint, Reading, Region
-from torus.readers.crop_hash import crop_image
 from torus.readers.document_vlm.common import (
     LayoutBlock,
     build_ocr_messages,
@@ -155,7 +155,13 @@ class LocalServerDocumentVlmReader:
     def _crop_or_page(self, image: Any, region: Region) -> Image.Image:
         if _is_page_level(region):
             return _as_rgb(image)
-        cropped = crop_image(image, region.bbox)
+        cropped = CropSpec.from_image(
+            image,
+            region.bbox,
+            output_mode="RGB",
+        ).crop(image)
+        if isinstance(cropped, Image.Image):
+            return cropped
         return _as_rgb(cropped)
 
 

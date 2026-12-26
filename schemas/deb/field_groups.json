@@ -164,6 +164,22 @@
     {
       "key": "application_form",
       "match": "exact"
+    },
+    {
+      "key": "sanction_date",
+      "match": "exact"
+    },
+    {
+      "key": "nature_of_facility_docs",
+      "match": "exact"
+    },
+    {
+      "key": "roi",
+      "match": "exact"
+    },
+    {
+      "key": "page_no_of_roi",
+      "match": "exact"
     }
   ],
   "passthrough": [
@@ -177,19 +193,15 @@
     "tcmbr_code",
     "remark",
     "verification_remark",
-    "sanction_date",
     "sanction_ticket",
     "dpn",
     "agreement_of_loan",
-    "nature_of_facility_docs",
     "nature_of_facility_system",
     "checker_remark",
     "checking_date",
     "updation_remarks",
     "checker_name",
     "checker_status",
-    "roi",
-    "page_no_of_roi",
     "security_value_fmv",
     "security_value_distress",
     "realizable_value",
