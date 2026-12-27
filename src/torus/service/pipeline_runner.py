@@ -25,6 +25,7 @@ from torus.layout.embed import LabelEmbedder
 from torus.output.excel import write_blank_template, write_workbook
 from torus.readers import ReaderRegistry, ReaderRunner
 from torus.service.errors import ServiceError
+from torus.service.placing import local_word_finder
 from torus.service.run import (
     RunContext,
     RunnerReaders,
@@ -50,6 +51,10 @@ class PipelineStageRunner:
         self._label_embedder = label_embedder
         self._runner = ReaderRunner(ReaderRegistry(config.readers))
         self._llm = default_llm_client(config)
+        vision = config.pipeline.layout.vision_localization
+        self._find_words = (
+            local_word_finder() if vision.enabled and vision.second_reader else None
+        )
 
     def stages(self) -> list[str]:
         return ["extract", "write"]
@@ -59,6 +64,16 @@ class PipelineStageRunner:
             return self._config.template(template_id)
         except KeyError as exc:
             raise ServiceError("unknown template") from exc
+
+    def page_count(self, ctx: JobContext) -> int:
+        """Pages of the input; 1 for an image or a file that cannot be opened."""
+        import pymupdf
+
+        try:
+            with pymupdf.open(ctx.source_path) as document:  # type: ignore[no-untyped-call]
+                return int(document.page_count)
+        except Exception:  # noqa: BLE001 - the extract stage reports a bad file
+            return 1
 
     def run_stage(self, stage: str, ctx: JobContext) -> None:
         template = self._template(ctx.template_id)
@@ -75,6 +90,7 @@ class PipelineStageRunner:
                 llm_client=self._llm,
                 calibrator=self._calibrator,
                 label_embedder=self._label_embedder,
+                find_words=self._find_words,
             )
             result = process_file(ctx.source_path, run_ctx)
             result_json.write_text(result.model_dump_json(), encoding="utf-8")

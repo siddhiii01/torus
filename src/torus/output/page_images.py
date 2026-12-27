@@ -77,7 +77,7 @@ def find_text(text: str, words: Sequence[Word]) -> list[tuple[float, BBox]]:
     return sorted(found, key=lambda item: -item[0])
 
 
-def _own_labels(item: FieldLocalization, words: Sequence[Word]) -> list[BBox]:
+def label_places(item: FieldLocalization, words: Sequence[Word]) -> list[BBox]:
     """Where this value's label is printed: one place, or several when unclear.
 
     Forms repeat labels (home and office address), so the label must follow the
@@ -110,7 +110,7 @@ def locate_value(item: FieldLocalization, words: Sequence[Word]) -> tuple[str, B
         if piece.x0 <= (word[1].x0 + word[1].x1) / 2 <= piece.x1
         and piece.y0 <= (word[1].y0 + word[1].y1) / 2 <= piece.y1
     ]
-    labels = _own_labels(item, inside)
+    labels = label_places(item, inside)
     values = find_text(item.value, inside)
     if values:
         best = [box for score, box in values if score == values[0][0]]

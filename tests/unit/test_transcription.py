@@ -76,7 +76,7 @@ def test_model_is_told_not_to_fill_gaps_in_an_email(close_ups: bool) -> None:
 
 
 def test_answers_are_kept_exactly_and_bad_json_is_an_error() -> None:
-    written = ["-N.A.-", "V . MUNUS  WAMY", "\u2714x", "M", "16 03 /971", "A|B"]
+    written = ["-N.A.-", "A . TESTKU  MAR", "\u2714x", "M", "01 02 /990", "A|B"]
     text = _answer(
         *[("", "L", value) for value in written],
         ("", "B", None),

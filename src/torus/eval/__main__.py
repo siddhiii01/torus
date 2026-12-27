@@ -176,6 +176,88 @@ def build_parser() -> argparse.ArgumentParser:
         help="Overwrite existing promoted cases.",
     )
 
+    readings = sub.add_parser(
+        "readings",
+        help=(
+            "Score the <name>_readings.json files of real runs against the labelled "
+            "set, per column, field type and page type. No model is called."
+        ),
+    )
+    readings.add_argument("--set", dest="set_id", required=True)
+    readings.add_argument(
+        "--readings-dir",
+        type=Path,
+        required=True,
+        help="Folder searched for *_readings.json. Files are matched by content.",
+    )
+    readings.add_argument(
+        "--report", type=Path, required=True, help="JSON report (numbers only)."
+    )
+    readings.add_argument(
+        "--split", choices=[s.value for s in Split], default=Split.DEV.value
+    )
+    readings.add_argument("--all-splits", action="store_true")
+    readings.add_argument(
+        "--confirm-by-rule",
+        action="store_true",
+        help="Score as if confidence.confirm_by_rule were on, to see its errors.",
+    )
+    readings.add_argument("--config-dir", default=None)
+    readings.add_argument("--data-dir", type=Path, default=None)
+
+    sheet = sub.add_parser(
+        "label-sheet",
+        help=(
+            "Write an empty Excel sheet to type correct answers into, or (with "
+            "--import) turn a filled one into a labelled test set."
+        ),
+    )
+    sheet.add_argument("sheet", type=Path, help="The .xlsx file.")
+    sheet.add_argument("--template", required=True)
+    sheet.add_argument(
+        "--import",
+        dest="import_sheet",
+        type=Path,
+        default=None,
+        metavar="PDF_FOLDER",
+        help="Read the filled sheet; its PDFs are in this folder.",
+    )
+    sheet.add_argument("--set", dest="set_id", default="deb_dev")
+    sheet.add_argument("--force", action="store_true", help="Replace existing cases.")
+    sheet.add_argument("--config-dir", default=None)
+    sheet.add_argument("--data-dir", type=Path, default=None)
+
+    pages = sub.add_parser(
+        "page-check",
+        help="Measure scan quality and boxes per page. Local only: no model is used.",
+    )
+    pages.add_argument("path", type=Path, help="A PDF or a folder of PDFs.")
+    pages.add_argument(
+        "--worst", type=int, default=2, help="How many of the worst pages to name."
+    )
+    pages.add_argument(
+        "--save-worst",
+        type=Path,
+        default=None,
+        metavar="FOLDER",
+        help="Also save the worst pages as one-page PDFs (customer data).",
+    )
+    pages.add_argument("--config-dir", default=None)
+
+    types = sub.add_parser(
+        "page-types",
+        help="Ask the model only for page types (one request per page).",
+    )
+    types.add_argument("path", type=Path, help="A PDF or a folder of PDFs.")
+    types.add_argument("--config-dir", type=Path, default=None)
+    types.add_argument(
+        "--against",
+        type=Path,
+        default=None,
+        metavar="CONFIG_DIR",
+        help="Second settings folder to compare with (doubles the requests).",
+    )
+
     classify = sub.add_parser(
         "classify",
         help=(
@@ -420,6 +502,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_locate(args)
     if args.command == "promote-legacy":
         return _cmd_promote(args)
+    if args.command == "readings":
+        return _cmd_readings(args)
+    if args.command == "label-sheet":
+        return _cmd_label_sheet(args)
+    if args.command == "page-types":
+        return _cmd_page_types(args)
+    if args.command == "page-check":
+        return _cmd_page_check(args)
     if args.command == "readers":
         return _cmd_readers(args)
     if args.command == "onboarding":
@@ -431,6 +521,85 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser.error(f"unknown command: {args.command}")
     return 2
+
+
+def _cmd_readings(args: argparse.Namespace) -> int:
+    from torus.eval import from_readings
+
+    try:
+        report = from_readings.evaluate_readings(
+            set_id=args.set_id,
+            readings_dir=args.readings_dir,
+            split=None if args.all_splits else Split(args.split),
+            data_dir=args.data_dir,
+            config_dir=args.config_dir,
+            by_rule=args.confirm_by_rule,
+        )
+        path = from_readings.write_report(report, args.report)
+    except TorusError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(from_readings.format_total(report))
+    print(f"report: {path}")
+    return 0
+
+
+def _cmd_page_types(args: argparse.Namespace) -> int:
+    from torus.eval.page_types import compare_page_types
+
+    folders = [args.config_dir, *([args.against] if args.against else [])]
+    try:
+        lines = compare_page_types(args.path, folders)
+    except (TorusError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print("file | page | type" + (" | second settings" if args.against else ""))
+    print("\n".join(lines))
+    return 0
+
+
+def _cmd_page_check(args: argparse.Namespace) -> int:
+    from torus.config import load_config
+    from torus.eval import page_check
+
+    try:
+        facts = page_check.check_pages(args.path, load_config(args.config_dir))
+        worst = page_check.worst_pages(facts, args.worst)
+        saved = page_check.save_pages(worst, args.save_worst) if args.save_worst else 0
+    except (TorusError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(page_check.format_facts(facts, worst))
+    if args.save_worst:
+        print(f"{saved} page(s) saved to {args.save_worst}")
+    return 0
+
+
+def _cmd_label_sheet(args: argparse.Namespace) -> int:
+    from torus.config import load_config
+    from torus.eval.label_sheet import import_label_sheet, write_label_sheet
+
+    try:
+        config = load_config(args.config_dir)
+        if args.template not in config.templates:
+            raise EvalError(f"unknown template: {args.template!r}")
+        template = config.templates[args.template]
+        if args.import_sheet is None:
+            print(f"empty sheet: {write_label_sheet(template, args.sheet)}")
+            return 0
+        cases = import_label_sheet(
+            args.sheet,
+            template,
+            pdf_dir=args.import_sheet,
+            set_id=args.set_id,
+            data_dir=args.data_dir,
+            force=args.force,
+        )
+    except TorusError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{len(cases)} labelled case(s) written to test set {args.set_id}")
+    return 0
 
 
 def _cmd_onboarding(args: argparse.Namespace) -> int:

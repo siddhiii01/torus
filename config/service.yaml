@@ -30,6 +30,7 @@ retry:
   backoff_s: 2.0
   backoff_factor: 2.0
   timeout_s: 600.0
+  timeout_per_page_s: 300.0  # added per page: a long file needs longer
 
 stages: {}
   # ingest: {timeout_s: 120.0, max_attempts: 2}

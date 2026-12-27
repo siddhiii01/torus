@@ -53,6 +53,9 @@ class VlmCompletion:
     done_reason: str | None = None
     output_tokens: int | None = None
     thinking_chars: int = 0
+    # Each written token with its probability, when asked for and given. Content:
+    # never log it.
+    tokens: tuple[tuple[str, float], ...] = ()
 
 
 @runtime_checkable
@@ -170,6 +173,7 @@ class LocalDocumentVlmClient:
         schema: dict[str, Any],
         timeout_s: float | None = None,
         more_images: Sequence[Image.Image] = (),
+        token_scores: bool = False,
     ) -> VlmCompletion:
         """Request a JSON-schema-constrained reply from a local chat endpoint."""
         return self.complete(
@@ -178,6 +182,7 @@ class LocalDocumentVlmClient:
             format_schema=schema,
             timeout_s=timeout_s,
             more_images=more_images,
+            token_scores=token_scores,
         )
 
     def complete(
@@ -188,6 +193,7 @@ class LocalDocumentVlmClient:
         format_schema: dict[str, Any] | None = None,
         timeout_s: float | None = None,
         more_images: Sequence[Image.Image] = (),
+        token_scores: bool = False,
     ) -> VlmCompletion:
         """One chat reply; ``more_images`` follow ``image`` in the same request."""
         if not self._model:
@@ -208,6 +214,8 @@ class LocalDocumentVlmClient:
                 images=images,
                 format_schema=format_schema,
             )
+            if token_scores and self._remote is not None:
+                payload["logprobs"] = True
 
         url = f"{self._base_url}{self._path}"
         body = json.dumps(payload).encode("utf-8")
@@ -410,6 +418,7 @@ class LocalDocumentVlmClient:
             done_reason=completion.done_reason,
             output_tokens=completion.output_tokens,
             thinking_chars=completion.thinking_chars,
+            tokens=completion.tokens,
         )
 
     def _is_ollama_path(self) -> bool:
@@ -475,8 +484,8 @@ class LocalDocumentVlmClient:
                 )
             else:
                 openai_msgs.append({"role": role, "content": str(content)})
-        # Do not request logprobs: many vision servers reject the flag.
-        # If the server includes them anyway, parse_completion will use them.
+        # Log-probs are asked for only by ``complete(token_scores=True)`` and only
+        # from the remote server, which is retried without them if it refuses.
         payload: dict[str, object] = {
             "model": self._model,
             "messages": openai_msgs,
@@ -585,6 +594,7 @@ def parse_completion(raw: str, *, openai_style: bool = True) -> VlmCompletion:
         done_reason=done_reason,
         output_tokens=output_tokens,
         thinking_chars=len(thinking) if isinstance(thinking, str) else 0,
+        tokens=_token_scores(data) if openai_style else (),
     )
 
 
@@ -624,6 +634,16 @@ def _extract_text(data: dict[str, Any]) -> str | None:
     if isinstance(data.get("response"), str):
         return str(data["response"])
     return None
+
+
+def _token_scores(data: dict[str, Any]) -> tuple[tuple[str, float], ...]:
+    try:
+        content = data["choices"][0]["logprobs"]["content"]
+        return tuple(
+            (str(t["token"]), min(1.0, math.exp(float(t["logprob"])))) for t in content
+        )
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ()
 
 
 def _score_from_openai_logprobs(data: dict[str, Any]) -> float | None:

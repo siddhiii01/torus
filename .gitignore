@@ -36,6 +36,7 @@ samples/
 *.xls
 *.xlsx
 *_readings.json
+*_readings.partial.json
 *.xlsm
 *.csv
 !requirements.txt

@@ -7,7 +7,10 @@ from typing import cast
 
 from PIL import Image
 
-from torus.classify.prompt import build_zero_shot_messages, parse_vlm_response
+from torus.classify.prompt import (
+    build_zero_shot_messages,
+    parse_vlm_response,
+)
 from torus.classify.vlm_client import VlmClient
 from torus.config.schemas import ClassifyVlmConfig, PageTypesConfig
 from torus.core.errors import ClassifyError

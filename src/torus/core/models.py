@@ -7,7 +7,7 @@ protocols), never on each other's internals.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -61,6 +61,9 @@ class BBox(BaseModel):
 TRANSCRIPTION_METHOD = "vlm_page_transcription"
 
 
+SecondLook = Literal["same", "changed", "doubted", "unclear"]
+
+
 class FieldLocalization(BaseModel):
     """Unconfirmed model localization for one configured field on one page."""
 
@@ -77,6 +80,10 @@ class FieldLocalization(BaseModel):
     method: str = Field(min_length=1)
     reason: str = ""
     review_status: FieldStatus = FieldStatus.NEEDS_REVIEW
+    second_reader_agrees: bool | None = Field(
+        default=None, description="None: the second reader did not find the value."
+    )
+    second_look: SecondLook | None = None
 
     @model_validator(mode="after")
     def _plausible_boxes(self) -> FieldLocalization:
@@ -137,6 +144,24 @@ class TranscribedText(BaseModel):
     label: str = ""  # empty: nothing is printed beside the text
     value: str
     piece: BBox
+    value_box: BBox | None = Field(
+        default=None, description="The value itself, when local OCR found it."
+    )
+    second_reader_agrees: bool | None = None
+    model_confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="The model's own probability for the value's weakest part.",
+    )
+    second_look: SecondLook | None = Field(
+        default=None,
+        description=(
+            "A closer second reading: same = it read this value too; doubted = it "
+            "read another one; changed = this is that other one; unclear = it could "
+            "not read it. None = not looked at again."
+        ),
+    )
 
 
 class UnmatchedText(BaseModel):
@@ -163,6 +188,11 @@ class FieldLocalizationBatch(BaseModel):
     texts: list[TranscribedText] = Field(
         default_factory=list, description="Every answer read, matched or not."
     )
+    empty: list[TranscribedText] = Field(
+        default_factory=list,
+        description="Labels the model saw with nothing written beside them.",
+    )
+    requests: int = Field(default=0, ge=0, description="Model requests made.")
 
 
 class LabelAnchor(BaseModel):
@@ -187,6 +217,12 @@ class Page(BaseModel):
     blank: bool = False
     low_quality: bool = False
     rotated: bool = False
+    two_tone: bool = Field(
+        default=False, description="Scanned in pure black and white, without greys."
+    )
+    scan_dpi: int | None = Field(
+        default=None, gt=0, description="Resolution of the scan, when it is one image."
+    )
     quality_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
     _image: Any | None = PrivateAttr(default=None)
@@ -333,6 +369,11 @@ class ValidationResult(BaseModel):
     validator_name: str = Field(min_length=1)
     passed: bool
     message: str | None = None
+
+    @property
+    def proven(self) -> bool:
+        """Passed in full; a pass with a note was only partly checked."""
+        return self.passed and self.message is None
 
 
 class ValidationContext(BaseModel):

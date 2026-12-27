@@ -33,6 +33,7 @@ from torus.core.models import (
 from torus.core.types import FieldType
 
 LABEL_SIMILARITY_MIN = 0.88
+OFF_ROUTE = "label_matched_on_unexpected_page_type"
 _MAX_ITEMS = 60
 # No answer: the model's own "null", and date hints printed inside empty boxes.
 _EMPTY = frozenset({"", "null", "ddmmyyyy", "ddmmyy"})
@@ -73,6 +74,7 @@ class TranscribedItem:
     section: str
     label: str
     value: str
+    confidence: float | None = None
 
 
 def tile_boxes(rows: int, cols: int, overlap: float) -> list[BBox]:
@@ -192,6 +194,48 @@ def parse_transcription(text: str) -> list[TranscribedItem]:
 
     An empty label is kept: the text has nothing printed beside it.
     """
+    return parse_answers(text)[0]
+
+
+_FREE_TEXT = frozenset({FieldType.TEXT, FieldType.ADDRESS, FieldType.NAME})
+
+_VALUE = re.compile(r'"value"\s*:\s*(null|"(?:[^"\\]|\\.)*")')
+
+
+def value_confidences(
+    text: str, tokens: Sequence[tuple[str, float]]
+) -> list[float | None]:
+    """For each answer in the reply, how sure the model was of its weakest part.
+
+    One misread digit is one unsure token, which an average would hide. Empty when
+    the tokens do not spell the reply: a score is never guessed.
+    """
+    if not tokens or not "".join(token for token, _ in tokens).startswith(text):
+        return []
+    spans: list[tuple[int, int, float]] = []
+    start = 0
+    for token, score in tokens:
+        spans.append((start, start + len(token), score))
+        start += len(token)
+    found: list[float | None] = []
+    for match in _VALUE.finditer(text):
+        if match.group(1) == "null":
+            found.append(None)
+            continue
+        first, last = match.span(1)
+        written = [
+            score
+            for a, b, score in spans
+            if any(ch.isalnum() for ch in text[max(a, first) : min(b, last)])
+        ]
+        found.append(min(written) if written else None)
+    return found
+
+
+def parse_answers(
+    text: str, tokens: Sequence[tuple[str, float]] = ()
+) -> tuple[list[TranscribedItem], list[TranscribedItem]]:
+    """Answers, and separately the printed labels with nothing written beside them."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -200,29 +244,50 @@ def parse_transcription(text: str) -> list[TranscribedItem]:
     if not isinstance(items, list):
         raise ReaderError("page transcription has an invalid shape")
     found: list[TranscribedItem] = []
-    for item in items:
+    empty: list[TranscribedItem] = []
+    scores = value_confidences(text, tokens)
+    if len(scores) != len(items):
+        scores = [None] * len(items)
+    for item, score in zip(items, scores, strict=True):
         if not isinstance(item, dict):
             continue
         section, label, value = (item.get(k) for k in ("section", "label", "value"))
-        if not isinstance(label, str) or not isinstance(value, str):
+        if not isinstance(label, str) or not isinstance(value, str | None):
+            continue
+        if value is None or _compact(value) in _EMPTY:
+            if label.strip():
+                empty.append(
+                    TranscribedItem(
+                        section=section if isinstance(section, str) else "",
+                        label=label.strip(),
+                        value="",
+                    )
+                )
             continue
         # The answer itself is never edited: Excel shows what the model read.
-        if _compact(value) not in _EMPTY:
-            found.append(
-                TranscribedItem(
-                    section=section if isinstance(section, str) else "",
-                    label=label.strip(),
-                    value=value,
-                )
+        found.append(
+            TranscribedItem(
+                section=section if isinstance(section, str) else "",
+                label=label.strip(),
+                value=value,
+                confidence=score,
             )
-    return found
+        )
+    return found, empty
 
 
 def fields_for_label(label: str, fields: Sequence[FieldSpec]) -> list[FieldSpec]:
     """Fields whose configured label is this printed one (best matches only)."""
+    return match_label(label, fields)[1]
+
+
+def match_label(
+    label: str, fields: Sequence[FieldSpec]
+) -> tuple[float, list[FieldSpec]]:
+    """Similarity of the best configured label (1.0 = same) and its fields."""
     printed = _normalise(label)
     if not printed:
-        return []
+        return 0.0, []
     scored = [
         (
             max(
@@ -236,8 +301,8 @@ def fields_for_label(label: str, fields: Sequence[FieldSpec]) -> list[FieldSpec]
     ]
     best = max((score for score, _ in scored), default=0.0)
     if best < LABEL_SIMILARITY_MIN:
-        return []
-    return [field for score, field in scored if score == best]
+        return best, []
+    return best, [field for score, field in scored if score == best]
 
 
 def _is_read(field: FieldSpec) -> bool:
@@ -251,9 +316,21 @@ def fields_for_item(
 ) -> list[FieldSpec]:
     """Fields for this answer: by printed label, else by an unmistakable shape."""
     by_label = fields_for_label(label, fields)
-    if by_label:
-        return [f for f in by_label if _pin_or_text(f, value) is not None]
     shape = re.sub(r"[\s.\-]", "", value).upper()
+    if by_label:
+        # An ID number beside "Door No" is still that ID: a shape no other column
+        # shares says more than the label of a column that takes any text.
+        unmistakable = [
+            field
+            for field in fields
+            if _is_read(field)
+            and field.value_pattern is not None
+            and field.value_pattern_any_label
+            and re.fullmatch(field.value_pattern, shape)
+        ]
+        if unmistakable and all(f.type in _FREE_TEXT for f in by_label):
+            return unmistakable
+        return [f for f in by_label if _pin_or_text(f, value) is not None]
     return [
         field
         for field in fields
@@ -351,9 +428,57 @@ def locate_texts(
     for text in drop_cut_answers(carry_sections(texts)):
         item = TranscribedItem(text.section, text.label, text.value)
         found.extend(
-            locate_items([item], fields, tile=text.piece, page_index=page_index)
+            _placed(
+                locate_items([item], fields, tile=text.piece, page_index=page_index),
+                text,
+            )
         )
     return drop_repeats(found)
+
+
+def _placed(
+    found: Sequence[FieldLocalization], text: TranscribedText
+) -> list[FieldLocalization]:
+    """Carry over what local OCR knows about this answer."""
+    update: dict[str, object] = {
+        "second_reader_agrees": text.second_reader_agrees,
+        "model_confidence": text.model_confidence,
+        "second_look": text.second_look,
+    }
+    if text.value_box is not None:
+        update["value_bbox"] = text.value_box
+    return [item.model_copy(update=update) for item in found]
+
+
+def locate_off_route(
+    texts: Sequence[TranscribedText],
+    routed: Sequence[FieldSpec],
+    others: Sequence[FieldSpec],
+    *,
+    page_index: int,
+) -> list[FieldLocalization]:
+    """Answers whose label belongs to a field not expected on this page type.
+
+    The page type may be wrong, so they are kept, marked, for a person to check.
+    A bare number is not enough here: it needs its label, or a shape that the
+    template calls unmistakable beside any label.
+    """
+    found: list[FieldLocalization] = []
+    for text in drop_cut_answers(carry_sections(texts)):
+        if fields_for_item(text.label, text.value, routed):
+            continue
+        labelled = bool(_normalise(text.label))
+        allowed = [f for f in others if labelled or f.value_pattern_any_label]
+        item = TranscribedItem(text.section, text.label, text.value)
+        found.extend(
+            _placed(
+                locate_items([item], allowed, tile=text.piece, page_index=page_index),
+                text,
+            )
+        )
+    return [
+        item.model_copy(update={"reason": OFF_ROUTE}) for item in drop_repeats(found)
+    ]
 
 
 def unmatched_texts(
@@ -386,14 +511,12 @@ def locate_items(
     found: list[FieldLocalization] = []
     for item in items:
         for field in fields_for_item(item.label, item.value, fields):
-            section = _NOT_WORD.sub("_", item.section.casefold()).strip("_")
-            section = re.sub(r"[^a-z0-9_]", "", section)[:48]
             try:
                 found.append(
                     FieldLocalization(
                         field_key=field.key,
                         field_label=item.label or "(no label)",
-                        section_id=section if section not in _NO_SECTION else "unknown",
+                        section_id=section_key(item.section),
                         page_index=page_index,
                         label_bbox=tile,
                         value_bbox=tile,
@@ -412,14 +535,22 @@ def drop_repeats(found: Sequence[FieldLocalization]) -> list[FieldLocalization]:
 
     The same answer in two sections is two facts: applicant and spouse can match.
     """
-    kept: list[FieldLocalization] = []
-    seen: set[tuple[str, str, str]] = set()
+    kept: dict[tuple[str, str, str], FieldLocalization] = {}
     for item in found:
         signature = (item.field_key, item.section_id, _compact(item.value))
-        if signature not in seen:
-            seen.add(signature)
-            kept.append(item)
-    return kept
+        first = kept.setdefault(signature, item)
+        # The same answer in two pieces: keep the better evidence for it.
+        update: dict[str, object] = {}
+        if (item.model_confidence or 0.0) > (first.model_confidence or 0.0):
+            update["model_confidence"] = item.model_confidence
+        if first.second_look is None and item.second_look is not None:
+            update["second_look"] = item.second_look
+        if item.second_reader_agrees and not first.second_reader_agrees:
+            update["second_reader_agrees"] = True
+            update["value_bbox"] = item.value_bbox
+        if update:
+            kept[signature] = first.model_copy(update=update)
+    return list(kept.values())
 
 
 def _normalise(label: str) -> str:
@@ -428,6 +559,18 @@ def _normalise(label: str) -> str:
 
 def _compact(value: str) -> str:
     return _NOT_WORD.sub("", value.casefold())
+
+
+def compact_text(value: str) -> str:
+    """Letters and digits only: spacing and punctuation do not make a difference."""
+    return _compact(value)
+
+
+def section_key(section: str) -> str:
+    """A printed heading as a safe id, or ``unknown``."""
+    key = _NOT_WORD.sub("_", section.casefold()).strip("_")
+    key = re.sub(r"[^a-z0-9_]", "", key)[:48]
+    return key if key not in _NO_SECTION else "unknown"
 
 
 def _similarity(left: str, right: str) -> float:

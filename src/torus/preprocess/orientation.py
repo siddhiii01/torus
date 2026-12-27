@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import subprocess
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import cast
 
 import cv2
@@ -53,9 +54,10 @@ def detect_orientation(
 ) -> OrientationResult:
     """Use geometry to choose an axis, then local OCR to resolve its direction.
 
-    A page is only rotated when the OCR vocabulary score has a clear lead. If
-    Tesseract, readable words, or a clear margin is unavailable, preserve the
-    ingested pixels and leave both orientations available for review.
+    A page is only rotated when the OCR vocabulary score has a clear lead. When
+    the likeliest directions do not give one, the remaining directions are read
+    too. If Tesseract, readable words, or a clear margin is unavailable, preserve
+    the ingested pixels.
     """
     cfg = config if config is not None else OrientationConfig()
     if not cfg.enabled:
@@ -77,26 +79,34 @@ def detect_orientation(
         if same_axis
         else _candidates_for_reading(classic, classifier)
     )
-    if same_axis and vocabulary:
-        scored = [
-            (orientation, _orientation_text_score(image, orientation, vocabulary))
-            for orientation in candidates
-        ]
-        usable = [
-            (orientation, score) for orientation, score in scored if score is not None
-        ]
-        if len(usable) == 2:
-            usable.sort(key=lambda item: item[1], reverse=True)
-            best_orientation, best_score = usable[0]
-            second_score = usable[1][1]
-            if best_score >= 2 and best_score - second_score >= 2:
+    if vocabulary:
+        scores: dict[OrientationDegrees, int] = {}
+        # The likeliest directions first: most pages need no more than those.
+        rest = tuple(o for o in _ORIENTATIONS if o not in candidates)
+        for group in (candidates, rest):
+            if not group:
+                break
+            # Two Tesseract processes at most, so a page costs one read's time.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                found = list(
+                    pool.map(
+                        lambda o: _orientation_text_score(image, o, vocabulary), group
+                    )
+                )
+            for orientation, score in zip(group, found, strict=True):
+                if score is not None:
+                    scores[orientation] = score
+            if len(scores) < 2:
+                break  # no Tesseract, or it failed: reading more will not help
+            clear = _clear_winner(scores)
+            if clear is not None:
                 return OrientationResult(
-                    classic=best_orientation,
-                    classifier=best_orientation,
+                    classic=clear,
+                    classifier=clear,
                     classic_score=classic_score,
                     classifier_score=classifier_score,
                     agreed=True,
-                    candidates_for_reading=(best_orientation,),
+                    candidates_for_reading=(clear,),
                 )
     agreed = classic == 0 and classifier == 0
     return OrientationResult(
@@ -107,6 +117,15 @@ def detect_orientation(
         agreed=agreed,
         candidates_for_reading=candidates,
     )
+
+
+def _clear_winner(
+    scores: dict[OrientationDegrees, int],
+) -> OrientationDegrees | None:
+    """The direction in which clearly more known form words can be read."""
+    first, second = sorted(scores, key=lambda o: scores[o], reverse=True)[:2]
+    lead = scores[first] - scores[second]
+    return first if scores[first] >= 2 and lead >= 2 else None
 
 
 def _orientation_text_score(

@@ -23,13 +23,11 @@ from torus.mapping.llm_client import (
 )
 from torus.mapping.llm_mapper import (
     REASON_BAD_CITATION,
-    REASON_COMPOSED,
     REASON_DECLINED,
     REASON_LLM_ERROR,
     REASON_LLM_INVALID,
     REASON_NO_CANDIDATES,
     REASON_OMITTED,
-    REASON_SELECTED,
     REASON_UNASSIGNED,
     REASON_UNCITED,
     REASON_UNSUPPORTED,
@@ -149,19 +147,19 @@ def test_declining_existing_candidates_is_review_not_not_found() -> None:
     assert row["col_a"].reason == REASON_DECLINED
 
 
-def test_choosing_between_conflicting_candidates_is_capped_at_likely() -> None:
+def test_conflicting_candidates_go_to_review_without_asking_the_model() -> None:
     obs = [_obs("col_a", "r1", "same 1"), _obs("col_a", "r2", "other 2")]
-    row, _ = _run(obs, {"col_a": _ans(["r2"], "other 2")})
+    row, client = _run(obs, {"col_a": _ans(["r2"], "other 2")})
     fv = row["col_a"]
-    assert (fv.value, fv.status, fv.reason) == (
-        "other 2",
-        FieldStatus.LIKELY,
-        REASON_SELECTED,
-    )
-    assert [e.region_id for e in fv.evidence] == ["r2"]
+    assert client.calls == []
+    assert fv.value in {"same 1", "other 2"}
+    assert fv.status is FieldStatus.NEEDS_REVIEW
+    # The note lists every alternative for the person who checks it.
+    assert fv.reason is not None and fv.reason.startswith("CONFLICT")
+    assert "same 1" in fv.reason and "other 2" in fv.reason
 
 
-def test_composed_value_is_capped_and_never_exceeds_weakest_cited() -> None:
+def test_conflict_never_exceeds_the_weakest_candidate() -> None:
     obs = [
         _obs("col_a", "r1", "house 5", FieldStatus.CONFIRMED, 0.9),
         _obs("col_a", "r2", "lane 3", FieldStatus.NEEDS_REVIEW, 0.4),
@@ -170,15 +168,13 @@ def test_composed_value_is_capped_and_never_exceeds_weakest_cited() -> None:
     fv = row["col_a"]
     assert fv.status is FieldStatus.NEEDS_REVIEW
     assert fv.confidence == 0.4
-    assert fv.reason == REASON_SELECTED  # two distinct candidate texts
-    assert {e.region_id for e in fv.evidence} == {"r1", "r2"}
+    assert fv.value in {"house 5", "lane 3"}  # one that was read, never merged
 
 
-def test_composed_from_confirmed_cited_is_likely_never_confirmed() -> None:
+def test_two_confirmed_but_different_candidates_are_not_confirmed() -> None:
     obs = [_obs("col_a", "r1", "one"), _obs("col_a", "r2", "two")]
     row, _ = _run(obs, {"col_a": _ans(["r1", "r2"], "one two")})
-    assert row["col_a"].status is FieldStatus.LIKELY
-    assert row["col_a"].reason in {REASON_SELECTED, REASON_COMPOSED}
+    assert row["col_a"].status is FieldStatus.NEEDS_REVIEW
 
 
 def test_omitted_column_goes_to_review() -> None:
@@ -223,7 +219,8 @@ def test_unassigned_candidates_force_review_not_not_found() -> None:
 
 
 def test_prompt_and_schema_carry_ids_and_constrain_citations() -> None:
-    obs = [_obs("col_a", "r1", "x1"), _obs("col_a", "r2", "x2")]
+    # Two readings of one text: no conflict, but not placed by a label either.
+    obs = [_obs("col_a", "r1", "x1"), _obs("col_a", "r2", "x1")]
     _, client = _run(obs, {"col_a": _ans(["r1"], "x1")})
     messages, schema = client.calls[0]
     body = json.loads(messages[1]["content"])
@@ -248,9 +245,6 @@ def test_mapping_is_deterministic() -> None:
     [
         "http://localhost:11434",
         "http://127.0.0.1:8000",
-        "http://10.1.2.3:8000",
-        "http://192.168.0.5",
-        "http://gpu-box.internal",
     ],
 )
 def test_local_urls_allowed(url: str) -> None:
@@ -259,7 +253,15 @@ def test_local_urls_allowed(url: str) -> None:
 
 @pytest.mark.parametrize(
     "url",
-    ["https://api.example.com", "http://8.8.8.8", "http://172.217.0.1", "http://"],
+    [
+        "https://api.example.com",
+        "http://8.8.8.8",
+        "http://172.217.0.1",
+        "http://10.1.2.3:8000",
+        "http://192.168.0.5",
+        "http://gpu-box.internal",
+        "http://",
+    ],
 )
 def test_public_urls_refused(url: str) -> None:
     with pytest.raises(MappingError):

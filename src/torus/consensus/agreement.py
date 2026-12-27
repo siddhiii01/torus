@@ -61,7 +61,7 @@ def check_agreement(
     if result.n_readings == 0:
         return AgreementDecision(met=False, reasons=[AgreementReason.NO_READINGS])
 
-    if any(not v.passed for v in validator_results):
+    if any(not v.proven for v in validator_results):
         reasons.append(AgreementReason.VALIDATOR_FAILED)
 
     if critical:

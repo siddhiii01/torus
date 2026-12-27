@@ -176,6 +176,7 @@ class StageFunnel:
                 "overlap",
                 "no_snap",
                 "invalid_format",
+                "request_failed",
                 "other",
             )
         }
@@ -245,6 +246,7 @@ def funnel_table(
                         "overlap",
                         "no_snap",
                         "invalid_format",
+                        "request_failed",
                         "other",
                     )
                 ),

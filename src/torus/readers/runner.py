@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from torus.config.schemas import ReadersConfig
+from torus.core.errors import TorusError
 from torus.core.models import ReadHint, Reading, Region
 from torus.core.protocols import Reader
 from torus.logging import get_logger
@@ -259,7 +260,7 @@ class ReaderRunner:
                         region_id=region.id,
                         reader_name=reader_name,
                         reader_version=version,
-                        error=f"{type(exc).__name__}: {exc}",
+                        error=_error_text(exc),
                         time_ms=elapsed,
                     )
                 continue
@@ -343,7 +344,7 @@ class ReaderRunner:
                 region_id=region.id,
                 reader_name=name,
                 reader_version=version,
-                error=f"{type(exc).__name__}: {exc}",
+                error=_error_text(exc),
                 time_ms=elapsed,
             )
 
@@ -359,6 +360,12 @@ class ReaderRunner:
             status_code="ok" if reading.error is None else "soft_error",
         )
         return reading
+
+
+def _error_text(exc: Exception) -> str:
+    """Torus errors carry metadata only; any other message may quote the input."""
+    name = type(exc).__name__
+    return f"{name}: {exc}" if isinstance(exc, TorusError) else name
 
 
 def _error_reading(

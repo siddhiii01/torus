@@ -17,7 +17,7 @@ preprocess:
   deskew:
     enabled: true
     min_angle_deg: 0.4
-    max_angle_deg: 15.0
+    max_angle_deg: 45.0  # above 12 only when the tilt is unmistakable
   perspective:
     enabled: true
     min_quad_area_ratio: 0.18
@@ -36,7 +36,8 @@ preprocess:
       enabled: true
       h: 8.0
       template_window_size: 7
-      search_window_size: 21
+      search_window_size: 13  # 21 took 3 times longer and read no more words
+      skip_two_tone: true  # pure black-and-white scans have no grain
     contrast_norm:
       enabled: true
       clip_limit: 2.0
@@ -52,6 +53,7 @@ preprocess:
   # Then darken the ink and whiten the paper on that same copy.
   levels:
     enabled: true
+    whiten: true  # false: only darken ink, keep light greys as scanned
   # Blank / near-blank detection (P2.5). Pages are flagged, never dropped.
   blank_detect:
     enabled: true
@@ -80,9 +82,12 @@ classify:
   enabled: true
   strategy: vote
   fallback_page_type: other
+  # An unsure page is searched for the fields of its two likeliest types. This
+  # costs no extra model request.
+  second_type_below: 0.75
   vlm:
     enabled: true
-    model: gemma4:26b
+    model: gemma4:26b  # local model; TORUS_REMOTE_LLM_MODEL replaces it
     endpoint_env: TORUS_LLM_URL
     path: /api/chat
     temperature: 0.0
@@ -100,7 +105,7 @@ classify:
 # a model tag is set and the bake-off says it helps. Temperature is fixed at 0.
 mapping:
   enabled: true
-  model: gemma4:26b
+  model: gemma4:26b  # local model; TORUS_REMOTE_LLM_MODEL replaces it
   endpoint_env: TORUS_LLM_URL
   path: /api/chat
   temperature: 0.0
@@ -171,6 +176,27 @@ layout:
     tile_rows: 4
     tile_cols: 1
     tile_overlap: 0.2
+    # Pieces with no ink at all are not sent.
+    skip_empty_pieces: true
+    # always | dense | never. Fewer close-ups are faster but may cost accuracy on
+    # small handwriting: change it only after comparing both on labelled pages.
+    close_ups: always
+    dense_ink_min: 0.02
+    # Pieces of a page sent at the same time. Raise it in local.yaml only if the
+    # model server allows parallel requests.
+    max_concurrent_requests: 1
+    # Read poor-quality pages twice (cleaned and as scanned); differences go to
+    # review. Doubles the requests for those pages.
+    reread_poor_pages: false
+    # Tesseract on this machine reads every page once more: it gives each value
+    # its exact place and a second opinion. Weak on handwriting. null = off.
+    second_reader: tesseract
+    # Ask the model once more about every doubtful answer (failed check, unsure,
+    # read differently elsewhere, label without an answer), with closer pictures and
+    # the rule for that kind of answer. One request per answer. Off until it has
+    # been shown to correct more than it spoils; "torus run --second-look" tries it.
+    second_look: false
+    second_look_below: 0.9
   # Comb / character boxes (P4.3): detect equal-pitch grids, inpaint rulings
   # without cutting crossing strokes, split into per-character cells.
   comb:
@@ -221,6 +247,12 @@ layout:
 confidence:
   confirmed_min: 0.99
   likely_min: 0.85
+  # Confirm a value both readers read the same, that passes its checks and has no
+  # competing answer (torus.service.confirm). Seen on few documents so far: measure
+  # it with `python -m torus.eval readings --confirm-by-rule`; false = all to review.
+  confirm_by_rule: true
+  # The vision model must also be at least this sure of every part of the value.
+  confirm_min_model_confidence: 0.9
 
 voting:
   # Critical fields need agreement from this many distinct reader families.

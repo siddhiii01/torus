@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
+import pytest
 from PIL import Image
 from tests.fixtures.synth import (
     generate_faded,
@@ -14,6 +17,7 @@ from tests.fixtures.synth.degrade import fade_degrade, fax_degrade
 from torus.config.schemas import (
     ContrastNormConfig,
     DenoiseConfig,
+    LevelsConfig,
     QualityRepairConfig,
     StrokeThickenConfig,
 )
@@ -23,6 +27,7 @@ from torus.preprocess.quality_repair import (
     measure_contrast,
     measure_noise,
     measure_stroke_width,
+    stretch_levels,
 )
 
 
@@ -167,3 +172,50 @@ def test_faded_generator_preserves_geometry() -> None:
     assert len(faded.regions) == len(base.regions)
     for left, right in zip(faded.regions, base.regions, strict=True):
         assert left.region.bbox == right.region.bbox
+
+
+def test_black_and_white_scans_skip_noise_removal() -> None:
+    page = Image.new("RGB", (200, 200), "white")
+    page.paste((90, 90, 90), (50, 50, 150, 60))
+
+    def steps(two_tone: bool) -> set[str]:
+        result = repair_image(page, QualityRepairConfig(), two_tone=two_tone)[1]
+        return {step.name for step in result.steps if step.applied}
+
+    assert "denoise" in steps(False)
+    assert "denoise" not in steps(True)
+
+
+def test_ink_can_be_darkened_without_whitening_faint_strokes() -> None:
+    page = Image.new("RGB", (300, 300), (250, 250, 250))
+    page.paste((40, 40, 40), (20, 20, 280, 60))  # dark ink
+    page.paste((110, 110, 110), (20, 100, 280, 110))  # grey ink
+    page.paste((225, 225, 225), (20, 200, 280, 205))  # a faint stroke
+    both = stretch_levels(page, LevelsConfig(enabled=True))
+    dark_only = stretch_levels(page, LevelsConfig(enabled=True, whiten=False))
+    assert both.getpixel((100, 202)) == (255, 255, 255)
+    assert dark_only.getpixel((100, 202)) == (225, 225, 225)
+    assert dark_only.getpixel((100, 105)) == both.getpixel((100, 105))
+    assert dark_only.getpixel((100, 105))[0] < 110  # type: ignore[index]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("1", True), ("L", False)])
+def test_pdf_pages_know_if_they_are_black_and_white(
+    tmp_path: Path, mode: str, expected: bool
+) -> None:
+    import io
+
+    import pymupdf
+
+    from torus.config import load_config
+    from torus.ingest import ingest
+
+    picture = io.BytesIO()
+    shades = Image.linear_gradient("L").resize((850, 1100))
+    shades.convert(mode).save(picture, format="PNG")
+    document = pymupdf.open()  # type: ignore[no-untyped-call]
+    page = document.new_page(width=612, height=792)
+    page.insert_image(page.rect, stream=picture.getvalue())
+    document.save(tmp_path / "scan.pdf")
+    loaded = ingest(tmp_path / "scan.pdf", pipeline=load_config().pipeline)
+    assert [p.two_tone for p in loaded.document.pages] == [expected]

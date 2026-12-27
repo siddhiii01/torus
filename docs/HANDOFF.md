@@ -1,5 +1,16 @@
 # Handoff: where Torus stands (20 November 2026)
 
+> **Update, 26 December 2026.** Parts of this page describe the earlier OCR-first path. Now:
+> - Pages are read by a Gemma model in strips (`transcribe` mode), local or remote. With the remote
+>   model, page images leave the machine. AGENTS.md section 2.3 forbids external services, so the owner
+>   must approve that server for customer documents.
+> - Tesseract gives exact places and a second reading. Every value still goes to review.
+> - Accuracy on real documents is still **not measured**. Label packs with
+>   `python -m torus.eval label-sheet` and score runs with `python -m torus.eval readings`
+>   (`docs/TESTING.md`, section 6).
+> - The mapper LLM is `enabled: true` in `config/pipeline.yaml`, while the plan keeps it off until a
+>   bake-off. Conflicting values go to review, so it is rarely asked. This needs an owner decision.
+
 For the engineer picking this up on a stronger machine. Read this first, then `docs/TESTING.md`
 for exact commands and `docs/SETUP.md` for models.
 

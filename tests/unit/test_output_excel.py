@@ -189,7 +189,7 @@ def test_status_policy_skips_value_but_lists_it(tmp_path: Path) -> None:
     assert wb["Main"]["B2"].value is None
     assert wb["Main"]["B2"].fill.start_color.rgb.endswith("FFC7CE")
     assert s.skipped_status == 1
-    assert SKIPPED_STATUS in [c.value for c in wb["torus_evidence"]["I"]]
+    assert SKIPPED_STATUS in [c.value for c in wb["torus_evidence"]["J"]]
 
 
 def test_formula_like_value_stays_text(tmp_path: Path) -> None:

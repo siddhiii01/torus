@@ -105,8 +105,10 @@ def test_address_groups_split_one_person_into_rows() -> None:
     plan = plan_rows(OWNERS, obs, TEMPLATE)
     p0 = [r for r in plan.rows if r.person_index == 0]
     assert [r.address_group for r in p0] == ["g1", "g2"]
-    # Person-level value is shared by both of that person's address rows.
-    assert all([o.text for o in r.values["person_f"]] == ["name"] for r in p0)
+    # Person-level evidence sits on the main row; the mapper copies the decided
+    # value to the others (template.repeat_on_address_rows).
+    assert [o.text for o in p0[0].values["person_f"]] == ["name"]
+    assert "person_f" not in p0[1].values
     assert [o.text for o in p0[0].values["addr_f"]] == ["h"]
     assert [o.text for o in p0[1].values["addr_f"]] == ["w"]
     # The other person is untouched: still one row.

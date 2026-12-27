@@ -36,6 +36,20 @@ class VotingPageClassifier:
         for name, clf in self._classifiers:
             predictions.append((name, clf.classify(page)))
 
+        # A rule-of-thumb voter fills in when no model answered. It must not
+        # lower, or outvote, the answer of one that looked at the page.
+        guessing = {
+            name
+            for name, clf in self._classifiers
+            if getattr(clf, "only_guesses", False)
+        }
+        answered = [
+            (name, pred)
+            for name, pred in predictions
+            if name not in guessing and pred.confidence > 0
+        ]
+        predictions = answered or predictions
+
         if len(predictions) == 1:
             return predictions[0][1]
 

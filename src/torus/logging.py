@@ -87,6 +87,12 @@ ALLOWED_METADATA_KEYS: Final[frozenset[str]] = frozenset(
         "validator_name",
         # Reader framework (P5.1) — metadata only, never crop/OCR text.
         "batch_size",
+        "columns",
+        "crop_count",
+        "done_reason",
+        "output_tokens",
+        "payload_bytes",
+        "row_count",
         "cache_entries",
         "device",
         "timeout_s",

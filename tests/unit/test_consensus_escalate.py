@@ -125,7 +125,8 @@ def test_unavailable_reader_is_skipped_and_stays_unresolved() -> None:
     cfg = _cfg(EscalationTier(readers=["big"]))
     out = _run([_r("p1", "42"), _r("t1", "43")], cfg, fake)
     assert not out.resolved and out.escalated
-    assert len(out.readings) == 2
+    # The failed attempt is kept, with its error, but it is not a vote.
+    assert [r.error is None for r in out.readings] == [True, True, False]
 
 
 def test_extra_views_never_add_a_family() -> None:
@@ -185,6 +186,6 @@ def test_grow_bbox_clamps_to_page() -> None:
     assert g.x0 == 0.0 and g.y1 == 1.0 and g.y0 < 0.9 and g.x1 > 0.5
 
 
-def test_default_pipeline_config_has_valid_escalation() -> None:
+def test_default_pipeline_config_has_escalation_off() -> None:
     cfg = load_config().pipeline.escalation
-    assert cfg.enabled and cfg.tiers
+    assert not cfg.enabled and not cfg.tiers

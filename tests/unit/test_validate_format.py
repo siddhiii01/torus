@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from torus.core.errors import ConfigError
@@ -14,6 +16,7 @@ from torus.validate import (
     verhoeff_check_digit,
     verhoeff_valid,
 )
+from torus.validate.format import parse_date
 
 CTX = ValidationContext(column_key="c")
 
@@ -249,3 +252,15 @@ def test_register_duplicate_rejected() -> None:
 
     with pytest.raises(ConfigError):
         register_validator(get_validator("pan"))
+
+
+@pytest.mark.parametrize(
+    "written", ["12 05 1985", "12 05 19 8 5", "12 / 05 / 1985", "12.05.1985"]
+)
+def test_dates_with_spaces_are_dates(written: str) -> None:
+    assert parse_date(written) == date(1985, 5, 12)
+
+
+@pytest.mark.parametrize("written", ["12 05 85", "45 05 1985", "12/05-1985"])
+def test_unclear_dates_still_fail(written: str) -> None:
+    assert isinstance(parse_date(written), str)

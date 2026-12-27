@@ -35,6 +35,10 @@ MODEL_ENV = "TORUS_REMOTE_LLM_MODEL"
 CHAT_PATH = "/chat/completions"
 MAX_ATTEMPTS = 3
 RETRY_DELAY_S = 5.0
+# A served model answers in seconds to minutes; hours only make sense for a model
+# running on this computer's processor.
+TIMEOUT_ENV = "TORUS_REMOTE_LLM_TIMEOUT_S"
+DEFAULT_TIMEOUT_S = 900.0
 log = get_logger(__name__)
 _RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 
@@ -91,14 +95,21 @@ def remote_for(base_url: str) -> RemoteLlm | None:
     return None
 
 
+# Set once when the server refuses to return token scores.
+_no_token_scores: list[bool] = []
+_REFUSED_STATUS = frozenset({400, 422})
+
+
 def post_chat(
     remote: RemoteLlm, payload: Mapping[str, object], *, timeout_s: float
 ) -> tuple[int, str]:
     """POST a streamed chat completion; return status and one plain JSON reply.
 
-    Retries refused/dropped connections, rate limits and 5xx. Timeouts are not
-    retried, because the request may already have used its whole time budget.
+    Retries refused/dropped connections, rate limits and 5xx, and a timeout once.
+    The time limit covers the whole reply, not only each wait for more data.
     """
+    timeout_s = min(timeout_s, _timeout_limit())
+    timeouts = 0
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {remote.api_key}",
@@ -106,6 +117,8 @@ def post_chat(
     }
     if remote.header_id:
         headers["id"] = remote.header_id
+    if _no_token_scores:
+        payload = {k: v for k, v in payload.items() if k != "logprobs"}
     body = json.dumps({**payload, "stream": True}).encode("utf-8")
     for attempt in range(1, MAX_ATTEMPTS + 1):
         request = urllib.request.Request(
@@ -118,13 +131,22 @@ def post_chat(
         started = time.perf_counter()
         try:
             with _opener.open(request, timeout=timeout_s) as response:
-                raw = response.read().decode("utf-8")
+                raw = _read_all(response, started + timeout_s).decode("utf-8")
                 status = int(response.status)
             log.info(
                 f"Gemma replied: HTTP {status} in {time.perf_counter() - started:.1f}s"
             )
             return status, merge_stream(raw)
         except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
+            if (
+                isinstance(e, urllib.error.HTTPError)
+                and e.code in _REFUSED_STATUS
+                and "logprobs" in payload
+            ):
+                # Scores are optional: a server without them must still be usable.
+                _no_token_scores.append(True)
+                log.warning("Gemma server gives no confidence scores; going on without")
+                return post_chat(remote, payload, timeout_s=timeout_s)
             retry = attempt < MAX_ATTEMPTS and _retryable(e)
             reason = (
                 f"HTTP {e.code}"
@@ -139,12 +161,37 @@ def post_chat(
             if not retry:
                 raise
         except TimeoutError:
+            timeouts += 1
+            again = timeouts < 2 and attempt < MAX_ATTEMPTS
             log.warning(
-                f"Gemma request FAILED: no reply within {timeout_s:.0f}s; giving up"
+                f"Gemma request FAILED: no full reply within {timeout_s:.0f}s; "
+                + ("trying once more" if again else "giving up")
             )
-            raise
+            if not again:
+                raise
         time.sleep(RETRY_DELAY_S)
     raise AssertionError("unreachable")
+
+
+def _read_all(response: Any, deadline: float) -> bytes:
+    """The whole reply; a server that keeps trickling data cannot hold a run."""
+    parts: list[bytes] = []
+    while part := response.read1(65536):
+        parts.append(part)
+        if time.perf_counter() > deadline:
+            raise TimeoutError("the reply was still arriving at the time limit")
+    return b"".join(parts)
+
+
+def _timeout_limit() -> float:
+    raw = os.environ.get(TIMEOUT_ENV, "").strip()
+    try:
+        limit = float(raw) if raw else DEFAULT_TIMEOUT_S
+    except ValueError:
+        limit = 0.0
+    if not 0 < limit < float("inf"):
+        raise ConfigError(f"{TIMEOUT_ENV} must be a positive number of seconds")
+    return limit
 
 
 def merge_stream(raw: str) -> str:
@@ -155,6 +202,7 @@ def merge_stream(raw: str) -> str:
     text: list[str] = []
     finish_reason: str | None = None
     usage: object = None
+    scores: list[object] = []
     for event in events:
         if event == "[DONE]":
             finish_reason = finish_reason or "stop"
@@ -171,6 +219,9 @@ def merge_stream(raw: str) -> str:
             if isinstance(content, str):
                 text.append(content)
             finish_reason = choice.get("finish_reason") or finish_reason
+            logprobs = choice.get("logprobs")
+            if isinstance(logprobs, dict):
+                scores.extend(logprobs.get("content") or [])
     if finish_reason is None:
         return ""  # the stream was cut before the model finished
     return json.dumps(
@@ -179,6 +230,7 @@ def merge_stream(raw: str) -> str:
                 {
                     "message": {"role": "assistant", "content": "".join(text)},
                     "finish_reason": finish_reason,
+                    **({"logprobs": {"content": scores}} if scores else {}),
                 }
             ],
             "usage": usage,

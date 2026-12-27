@@ -125,9 +125,7 @@ def test_normalize_and_cue_match() -> None:
 def test_cue_match_uses_short_token_window_and_seventy_five_percent() -> None:
     assert cue_match_score("application the form", ["application form"]) == 1.0
     assert (
-        cue_match_score(
-            "application unrelated unrelated form", ["application form"]
-        )
+        cue_match_score("application unrelated unrelated form", ["application form"])
         == 0.0
     )
     assert (
@@ -335,3 +333,26 @@ def test_linear_weights_shape_guard() -> None:
             np.zeros((2, 2)),
             np.zeros(2),
         )
+
+
+def test_an_untrained_voter_never_overrules_the_model() -> None:
+    types = _mini_types()
+
+    def classify(reply: str) -> PageTypePrediction:
+        clf = build_page_classifier(
+            types,
+            ClassifyConfig(
+                strategy=ClassifyStrategy.VOTE,
+                fallback_page_type="other",
+                vlm=ClassifyVlmConfig(enabled=True, model="stub"),
+                trained=ClassifyTrainedConfig(enabled=True, weights=None),
+            ),
+            vlm_client=_FixedVlm(reply),
+            page_text_lookup={0: "checklist documents required"},
+        )
+        return clf.classify(_page_with_image(draw_lines=True))
+
+    sure = classify('{"page_type": "other", "confidence": 0.9}')
+    assert (sure.page_type, sure.confidence) == ("other", 0.9)
+    # Without a usable answer the rule of thumb still helps.
+    assert classify("no answer").page_type == "checklist"

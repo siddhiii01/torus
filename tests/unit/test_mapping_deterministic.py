@@ -148,7 +148,7 @@ def test_all_direct_row_makes_no_llm_call() -> None:
 def test_llm_sees_only_judgement_columns() -> None:
     obs = [
         _obs("a", "r1"),
-        _obs("b", "r2", "x1", anchored=False),
+        _obs("b", "r2", "y2", anchored=False),
         _obs("b", "r3", "y2", anchored=False),
     ]
     plan, template = _plan(obs, ["a", "b"])

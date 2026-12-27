@@ -65,6 +65,8 @@ class QualityRepairResult(BaseModel):
 def repair_image(
     image: Image.Image,
     config: QualityRepairConfig | None = None,
+    *,
+    two_tone: bool = False,
 ) -> tuple[Image.Image, QualityRepairResult]:
     """Run configured repair steps; return repaired RGB image plus metrics."""
     cfg = config if config is not None else QualityRepairConfig()
@@ -88,7 +90,7 @@ def repair_image(
         )
         steps.append(step)
 
-    if cfg.denoise.enabled:
+    if cfg.denoise.enabled and not (two_tone and cfg.denoise.skip_two_tone):
         current, step = _run_step(
             _STEP_DENOISE,
             current,
@@ -154,7 +156,7 @@ def apply_quality_repair(
             reason="no_image",
         )
 
-    repaired, result = repair_image(page.image, cfg)
+    repaired, result = repair_image(page.image, cfg, two_tone=page.two_tone)
     if result.image_changed:
         page.bind_image(
             repaired,
@@ -353,6 +355,8 @@ def stretch_levels(image: Image.Image, cfg: LevelsConfig) -> Image.Image:
     low = ink + cfg.black_point * span
     high = ink + cfg.white_point * span
     table = np.clip((np.arange(256) - low) * 255 / (high - low), 0, 255)
+    if not cfg.whiten:
+        table = np.minimum(table, np.arange(256))
     return Image.fromarray(table.astype(np.uint8)[rgb])
 
 

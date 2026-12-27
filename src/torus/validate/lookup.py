@@ -2,9 +2,10 @@
 
 All checks are exact comparisons after presentation-only normalisation (case,
 whitespace, "&" vs "and"). Nothing is fuzzy-matched or corrected: a mismatch
-fails and the field goes to review. If the PIN master is not available the
-validators fail closed (``lookup_unavailable``) so a PIN is never confirmed
-unchecked. Reasons are codes only and never echo the value.
+fails and the field goes to review. Without the PIN master a well-formed PIN
+passes with the note ``pin_directory_unavailable``, so it is never confirmed;
+agreement with a place still fails (``lookup_unavailable``). Reasons are codes only
+and never echo the value.
 """
 
 from __future__ import annotations
@@ -15,12 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from torus.core.errors import ConfigError
-from torus.core.models import ValidationContext
+from torus.core.models import ValidationContext, ValidationResult
 from torus.validate.base import RuleValidator, strip_separators
 
 PIN_VALIDATOR_NAME = "indian_pin"
 STATE_VALIDATOR_NAME = "indian_state"
 PIN_LOCATION_VALIDATOR_NAME = "pin_matches_location"
+
+PIN_LIST_MISSING = "pin_directory_unavailable"
 
 PIN_MASTER_FILE = "india_post_pincodes.csv"
 STATES_FILE = "india_states_uts.txt"
@@ -160,6 +163,16 @@ def _clean_pin(value: str) -> str | None:
     return pin if _PIN_RE.fullmatch(pin) else None
 
 
+class _PinExists(RuleValidator):
+    """A missing PIN list is our gap, not a fault of the value."""
+
+    def check(self, value: str, ctx: ValidationContext) -> ValidationResult:
+        result = super().check(value, ctx)
+        if result.message == PIN_LIST_MISSING:
+            return result.model_copy(update={"passed": True})
+        return result
+
+
 def make_pin_exists_validator(lookups: LazyLookups) -> RuleValidator:
     def rule(value: str, ctx: ValidationContext) -> str | None:
         pin = _clean_pin(value)
@@ -167,10 +180,10 @@ def make_pin_exists_validator(lookups: LazyLookups) -> RuleValidator:
             return "pin_format"
         master = lookups.master
         if master is None:
-            return "lookup_unavailable"
+            return PIN_LIST_MISSING
         return None if master.get(pin) else "pin_not_found"
 
-    return RuleValidator(PIN_VALIDATOR_NAME, rule)
+    return _PinExists(PIN_VALIDATOR_NAME, rule)
 
 
 def make_state_validator(lookups: LazyLookups) -> RuleValidator:

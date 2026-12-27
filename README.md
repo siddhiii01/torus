@@ -53,8 +53,9 @@ The processing flow is:
    columns. Torus writes a copy of the workbook with values, statuses and evidence; it does not
    replace the client's template.
 
-Readers and models come from configuration. Local VLM requests use the configured local endpoint;
-PDF content is not sent to an external service. See [docs/TESTING.md](docs/TESTING.md) for run
+Readers and models come from configuration. The vision model is either local (`TORUS_LLM_URL`) or, when
+`TORUS_REMOTE_LLM_URL` is set, a remote server. **With the remote server, page images leave this
+machine**; the run prints a warning and its log says which kind of server was used. See [docs/TESTING.md](docs/TESTING.md) for run
 options and output details.
 
 To print aggregate, metadata-only stage diagnostics after a full run, add `--stage-funnel`:

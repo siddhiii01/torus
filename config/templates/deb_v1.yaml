@@ -12,7 +12,7 @@ description: >
   agreement.
 
 # Sections about someone or somewhere other than the applicant.
-one_person_unless_named: true
+one_person: true
 secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference]
 # A clearly read address block under these headings gets its own row.
 address_row_sections: [office]
@@ -194,7 +194,7 @@ fields:
     description: "Primary customer name for this person."
     type: name
     charset: letters
-    validators: []
+    validators: [plain_name]
     look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
@@ -217,7 +217,7 @@ fields:
     description: "Name of the borrower, co-applicant, or guarantor on this row."
     type: name
     charset: letters
-    validators: []
+    validators: [plain_name]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
@@ -307,7 +307,7 @@ fields:
     description: "Gender of this person."
     type: enum
     charset: letters
-    validators: []
+    validators: [gender]
     look_in: [application_form, form_continuation, id_card]
     cardinality: per_person
     critical: true
@@ -323,7 +323,7 @@ fields:
     description: "First line of the address on this row."
     type: address
     charset: any
-    validators: []
+    validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
@@ -346,7 +346,7 @@ fields:
     description: "Second line of the address on this row."
     type: address
     charset: any
-    validators: []
+    validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
@@ -365,7 +365,7 @@ fields:
     description: "Third line of the address on this row."
     type: address
     charset: any
-    validators: []
+    validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
@@ -383,7 +383,7 @@ fields:
     description: "State of the address on this row."
     type: text
     charset: letters
-    validators: []
+    validators: [indian_state]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
@@ -398,7 +398,7 @@ fields:
     description: "City of the address on this row."
     type: text
     charset: letters
-    validators: []
+    validators: [place_name]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_address
     critical: false
@@ -486,6 +486,11 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
+    pdf_labels:
+      - "Mobile 1"
+      - "Mobile Number 1"
+      - "Alternate Mobile No"
+      - "Alternate Mobile Number"
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: true
@@ -500,6 +505,9 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
+    pdf_labels:
+      - "Mobile 2"
+      - "Mobile Number 2"
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
@@ -514,6 +522,9 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
+    pdf_labels:
+      - "Mobile 3"
+      - "Mobile Number 3"
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
@@ -528,6 +539,9 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
+    pdf_labels:
+      - "Mobile 4"
+      - "Mobile Number 4"
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
@@ -542,6 +556,11 @@ fields:
     charset: digits
     length: 10
     validators: [indian_mobile]
+    pdf_labels:
+      - "Random Contact No"
+      - "Alternate Contact No"
+      - "Other Contact No"
+      - "Additional Contact No"
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_person
     critical: false
@@ -573,7 +592,7 @@ fields:
     description: "STD / area code for the landline number."
     type: text
     charset: digits
-    validators: []
+    validators: [std_code]
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_address
     critical: false
@@ -611,7 +630,13 @@ fields:
     description: "Corporate Identification Number when the customer is a company."
     type: text
     charset: alphanumeric
-    validators: []
+    validators: [cin]
+    value_pattern: "[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}"
+    value_pattern_any_label: true
+    pdf_labels:
+      - "CIN No"
+      - "Corporate Identity Number"
+      - "Corporate Identification Number"
     look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -624,7 +649,7 @@ fields:
     description: "Savings bank account number linked to this person."
     type: account
     charset: digits
-    validators: []
+    validators: [account_number]
     look_in: [application_form, form_continuation, other, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
@@ -830,7 +855,7 @@ fields:
     description: "Ration card number of this person."
     type: text
     charset: alphanumeric
-    validators: []
+    validators: [ration_card]
     look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: false
@@ -912,7 +937,7 @@ fields:
     description: "Sanction date for the facility."
     type: date
     charset: digits
-    validators: []
+    validators: [date]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -991,7 +1016,7 @@ fields:
     description: "Nature of facility as stated in the documents."
     type: text
     charset: any
-    validators: []
+    validators: [short_text]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -1105,7 +1130,7 @@ fields:
     description: "Rate of interest for the facility."
     type: text
     charset: any
-    validators: []
+    validators: [interest_rate]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -1206,7 +1231,7 @@ fields:
     description: "Type of business of the customer."
     type: text
     charset: any
-    validators: []
+    validators: [short_text]
     look_in: [application_form, form_continuation, verification_report, other]
     cardinality: per_pack
     critical: false
@@ -1225,7 +1250,7 @@ fields:
     description: "Industry type of the business."
     type: text
     charset: any
-    validators: []
+    validators: [short_text]
     look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -1242,7 +1267,7 @@ fields:
     description: "Business category classification."
     type: text
     charset: any
-    validators: []
+    validators: [short_text]
     look_in: [application_form, form_continuation, other]
     cardinality: per_pack
     critical: false

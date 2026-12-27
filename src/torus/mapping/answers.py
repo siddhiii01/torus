@@ -82,3 +82,28 @@ def filler_texts(
         if not fits_field(spec, item.text):
             misfit.add(place)
     return {p for p in misfit if len(labels[p]) >= _FILLER_LABELS}
+
+
+def edit_distance(left: str, right: str) -> int:
+    """Fewest single-character changes that turn one text into the other."""
+    row = list(range(len(right) + 1))
+    for i, a in enumerate(left, start=1):
+        previous, row[0] = row[0], i
+        for j, b in enumerate(right, start=1):
+            previous, row[j] = (
+                row[j],
+                min(row[j] + 1, row[j - 1] + 1, previous + (a != b)),
+            )
+    return row[-1]
+
+
+# Two readings this close are one value read twice, not two different answers.
+_MAX_SPELLING_CHANGES = 2
+_MAX_SPELLING_SHARE = 0.2
+
+
+def same_but_misread(left: str, right: str) -> bool:
+    changes = edit_distance(left, right)
+    return changes <= min(
+        _MAX_SPELLING_CHANGES, _MAX_SPELLING_SHARE * max(len(left), len(right))
+    )

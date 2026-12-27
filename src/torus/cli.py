@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,10 +16,9 @@ from torus.core.remote_llm import load_remote_llm
 from torus.doctor.report import format_report, run_doctor
 
 if TYPE_CHECKING:
-    from PIL import Image
-
-    from torus.config.schemas import TemplateConfig
+    from torus.config.schemas import TemplateConfig, TorusConfig
     from torus.output.page_images import WordFinder
+    from torus.service.readings import SavedReadings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -198,6 +196,22 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Save every image sent to the model, and each page with its values "
             "marked, under <out>/images. These are customer documents."
+        ),
+    )
+    run.add_argument(
+        "--second-look",
+        action="store_true",
+        help=(
+            "Ask the model again about every doubtful answer, with closer pictures. "
+            "One extra request per answer; the count is shown when it starts."
+        ),
+    )
+    run.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "Continue a stopped run: pages already read with the same settings "
+            "are not sent to the model again."
         ),
     )
     run.add_argument(
@@ -500,6 +514,7 @@ def _output_names(inputs: list[Path]) -> list[str]:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     """Write one workbook and one log per input, replacing earlier ones."""
+    from torus.run_log import crash_note
     from torus.service.run import collect_inputs
 
     if args.out is None or args.ocr_only or args.rectangles_only:
@@ -542,6 +557,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 one,
                 log_path=log_path,
                 readings_path=folder / f"{name}_readings.json",
+                stages_path=folder / f"{name}_stages.json",
                 images_path=(
                     folder / "images" / name
                     if getattr(args, "save_images", False)
@@ -549,10 +565,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 ),
             )
         except Exception as exc:  # noqa: BLE001 — the other files must still run
-            message = f"{path.name}: FILE FAILED ({type(exc).__name__}); no Excel saved"
-            print(f"torus run: {message}", file=sys.stderr)
+            message = f"FILE FAILED ({type(exc).__name__}); no Excel saved"
+            print(f"torus run: {path.name}: {message}", file=sys.stderr)
             with log_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{message}\n{traceback.format_exc()}")
+                handle.write(f"{message}\n{crash_note(exc)}")
             code = 1
         worst = max(worst, code)
         if code == 2:  # a setup problem affects every file
@@ -600,7 +616,17 @@ def _cmd_rebuild(args: argparse.Namespace) -> int:
                     args.template_xlsx or _shared_template(template, folder),
                     folder / f"{name}_output.xlsx",
                     template,
-                    [rebuild(saved, template, config_hash=config.config_hash)],
+                    [
+                        rebuild(
+                            saved,
+                            template,
+                            config_hash=config.config_hash,
+                            by_rule=config.pipeline.confidence.confirm_by_rule,
+                            min_confidence=(
+                                config.pipeline.confidence.confirm_min_model_confidence
+                            ),
+                        )
+                    ],
                     config.pipeline.output,
                 )
             except (TorusError, OSError, KeyError) as exc:
@@ -616,34 +642,49 @@ def _cmd_rebuild(args: argparse.Namespace) -> int:
 
 
 def _local_word_finder() -> WordFinder | None:
-    """Printed words with positions from Tesseract on this machine, if installed."""
-    from torus.core.errors import ReaderError
-    from torus.core.models import BBox, ReadHint, Region
-    from torus.core.types import RegionKind
-    from torus.readers.tesseract.printed import PrintedReader
+    from torus.service.placing import local_word_finder
 
-    try:
-        reader = PrintedReader()
-    except ReaderError:
-        print("torus run: Tesseract not found; images show pieces, not values")
-        return None
-    whole = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
+    finder = local_word_finder()
+    if finder is None:
+        print(
+            "torus run: Tesseract not found; values keep the page strip as their "
+            "place, without a second reading"
+        )
+    return finder
 
-    def find(image: Image.Image) -> list[tuple[str, BBox]]:
-        region = Region(id="page", page_index=0, bbox=whole, kind=RegionKind.TABLE_CELL)
-        return [(w.text, w.bbox) for w in reader.read_words(image, region, ReadHint())]
 
-    return find
+def _unfinished(readings_path: Path, partial_path: Path) -> SavedReadings | None:
+    """What a stopped run left, or a finished run in which some pages failed."""
+    from torus.service.readings import SavedReadings
+
+    for path in (partial_path, readings_path):
+        try:
+            saved = SavedReadings.load(path) if path.is_file() else None
+        except TorusError:
+            continue
+        if saved is not None and (
+            path == partial_path or any(p.unread for p in saved.pages)
+        ):
+            return saved
+    return None
+
+
+def _with_second_look(config: TorusConfig) -> TorusConfig:
+    """The same settings with the second reading of doubtful answers switched on."""
+    layout = config.pipeline.layout
+    vision = layout.vision_localization.model_copy(update={"second_look": True})
+    layout = layout.model_copy(update={"vision_localization": vision})
+    pipeline = config.pipeline.model_copy(update={"layout": layout})
+    return config.model_copy(update={"pipeline": pipeline})
 
 
 def _run_pipeline(
     args: argparse.Namespace,
     log_path: Path | None = None,
     readings_path: Path | None = None,
+    stages_path: Path | None = None,
     images_path: Path | None = None,
 ) -> int:
-    from contextlib import nullcontext
-
     from torus.config import load_config
     from torus.consensus.calibrate import Calibrator
     from torus.doctor.weights import model_dir
@@ -651,6 +692,7 @@ def _run_pipeline(
     from torus.readers import ReaderRegistry, ReaderRunner
     from torus.run_log import RunLog
     from torus.service.diagnostics import funnel_table
+    from torus.service.outcomes import run_settings, save_report, stage_report
     from torus.service.run import (
         RunContext,
         RunnerReaders,
@@ -662,6 +704,8 @@ def _run_pipeline(
 
     try:
         config = load_config(args.config_dir)
+        if args.second_look:
+            config = _with_second_look(config)
         if args.rectangles_only and args.ocr_only:
             print(
                 "torus run: choose either --rectangles-only or --ocr-only",
@@ -803,24 +847,47 @@ def _run_pipeline(
         )
         if readings_path is not None:
             # Not an answer sheet yet, but already paid for: keep it first.
-            ctx.on_readings = lambda saved: saved.save(readings_path)
+            partial_path = readings_path.with_name(f"{readings_path.stem}.partial.json")
+            if getattr(args, "resume", False):
+                ctx.resume = _unfinished(readings_path, partial_path)
+                if ctx.resume is None:
+                    print("torus run: nothing to continue; reading the whole file")
+            ctx.on_progress = lambda saved: saved.save(partial_path)
+
+            def finished(saved: SavedReadings) -> None:
+                saved.save(readings_path)
+                partial_path.unlink(missing_ok=True)
+
+            ctx.on_readings = finished
+        if localization_cfg.second_reader or images_path is not None:
+            finder = _local_word_finder()
+            if localization_cfg.second_reader and localization_cfg.enabled:
+                ctx.find_words = finder
+        settings = run_settings(
+            config,
+            readers=active_readers,
+            remote_url=remote.base_url if remote is not None else None,
+            calibrated=calibrator is not None,
+            second_reader="tesseract" if ctx.find_words is not None else None,
+        )
+        if stages_path is not None:
+            ctx.on_result = lambda saved, result: save_report(
+                stage_report(saved, result, template, settings=settings), stages_path
+            )
         if images_path is not None:
             from torus.output.page_images import PageImages
 
             ctx.images = PageImages(
                 images_path,
                 names={f.key: f.excel_header for f in template.fields},
-                find_words=_local_word_finder(),
+                find_words=finder,
             )
-        run_log = (
-            None
-            if args.stage_funnel
-            else RunLog(
-                log_path,
-                [path.name for path in inputs],
+        run_log = RunLog(log_path, [path.name for path in inputs])
+        with run_log:
+            run_log(
+                "SETTINGS: "
+                + "; ".join(f"{name}={value}" for name, value in settings.items())
             )
-        )
-        with run_log if run_log is not None else nullcontext():
             report = run_files(
                 inputs,
                 ctx,
@@ -841,8 +908,7 @@ def _run_pipeline(
             return 1 if report.files_failed else 0
 
         assert args.out is not None
-        if run_log is not None:
-            run_log("STEP 7/7 WRITE EXCEL: saving the results")
+        run_log("STEP 7/7 WRITE EXCEL: saving the results")
         template_xlsx = args.template_xlsx
         if template_xlsx is None:
             template_xlsx = _shared_template(template, args.out.parent)
@@ -853,9 +919,10 @@ def _run_pipeline(
             report.results,
             config.pipeline.output,
         )
-        if run_log is not None:
-            run_log(f"saved {summary.path}")
-            run_log(f"full log: {run_log.path}")
+        run_log(f"saved {summary.path}")
+        run_log(f"full log: {run_log.path}")
+        if stages_path is not None:
+            run_log(f"why each column was filled or empty: {stages_path}")
         if args.stage_funnel:
             counts = report.funnel.counts()
             print("Funnel counts (measured survivors):")

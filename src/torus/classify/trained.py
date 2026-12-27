@@ -56,6 +56,11 @@ class TrainedImageTextClassifier:
                 self._config.weights, expected_ids=self._type_ids
             )
 
+    @property
+    def only_guesses(self) -> bool:
+        """Without trained weights the scores are rules of thumb."""
+        return self._weights is None
+
     def classify(self, page: Page) -> PageTypePrediction:
         if page.blank:
             blank_id = "blank" if "blank" in self._allowed else self._fallback

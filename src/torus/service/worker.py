@@ -158,6 +158,9 @@ class Worker:
     def _run_stage(self, stage: str, ctx: JobContext, policy: RetryPolicy) -> None:
         q = self._settings.config.queue
         delay = policy.backoff_s
+        count_pages = getattr(self._runner, "page_count", None)
+        pages = count_pages(ctx) if callable(count_pages) else 0
+        timeout_s = policy.timeout_s + policy.timeout_per_page_s * pages
         for attempt in range(1, policy.max_attempts + 1):
             if not self._store.heartbeat(ctx.job_id, self._id, q.lease_s, stage):
                 raise LeaseLostError
@@ -165,7 +168,7 @@ class Worker:
             try:
                 run_with_deadline(
                     lambda: self._runner.run_stage(stage, ctx),
-                    timeout_s=policy.timeout_s,
+                    timeout_s=timeout_s,
                     tick_s=q.heartbeat_s,
                     on_tick=lambda: self._store.heartbeat(
                         ctx.job_id, self._id, q.lease_s, stage

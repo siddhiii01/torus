@@ -6,11 +6,15 @@ import json
 import math
 import os
 import statistics
+import threading
 import time
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import numpy as np
 from PIL import Image
 
 from torus.config.schemas import (
@@ -50,14 +54,23 @@ from torus.readers.general_vlm.localization import (
     select_localization_candidates,
 )
 from torus.readers.general_vlm.prompt import build_structured_messages
+from torus.readers.general_vlm.second_look import (
+    FAILED,
+    SECOND_LOOK_SCHEMA,
+    Question,
+    SecondAnswer,
+    build_second_look_messages,
+    parse_second_answer,
+)
 from torus.readers.general_vlm.transcription import (
     TRANSCRIPTION_SCHEMA,
+    TranscribedItem,
     build_transcription_messages,
     crop_tile,
     locate_items,
     locate_texts,
     pad_square,
-    parse_transcription,
+    parse_answers,
     side_boxes,
     split_box,
     tile_boxes,
@@ -103,6 +116,136 @@ class LocalVlmClient(Protocol):
         schema: dict[str, Any],
         more_images: Sequence[Image.Image] = (),
     ) -> Completion | VlmCompletion: ...
+
+
+# Far below one written character on a strip: only a truly empty piece is skipped.
+_NO_INK = 0.0001
+_DARK = 60  # this much darker than the paper counts as ink
+
+
+def _ink(image: Image.Image) -> float:
+    """Share of clearly dark pixels."""
+    gray = np.asarray(image.convert("L"))
+    if gray.size == 0:
+        return 0.0
+    return float((gray < float(np.median(gray)) - _DARK).mean())
+
+
+@dataclass(frozen=True)
+class _Part:
+    """One request's outcome: its answers, or why there are none."""
+
+    texts: list[TranscribedText] = field(default_factory=list)
+    empty: list[TranscribedText] = field(default_factory=list)
+    error: ReaderError | None = None
+
+
+@dataclass
+class _PageReading:
+    """Reads the pieces of one page; safe to use from several threads."""
+
+    client: LocalVlmClient
+    fields: Sequence[FieldSpec]
+    config: VisionLocalizationConfig
+    page_index: int
+    max_side: int
+    say: Callable[[str], None]
+    on_batch: Callable[[FieldLocalizationBatch], None] | None
+    on_image: Callable[[str, BBox, Any], None] | None
+    requests: int = 0
+    _halves_failed: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def read(self, name: str, page: Image.Image, tile: BBox) -> list[_Part]:
+        """The piece, or its two halves when it fails (a shorter answer may fit)."""
+        whole = self._request(name, page, tile)
+        if whole.error is None:
+            return [whole]
+        # Both halves failing too means the server, not the piece.
+        if self._halves_failed >= 2:
+            self.say(f"{name}: FAILED ({str(whole.error)[:200]})")
+            return [whole]
+        self.say(f"{name}: FAILED ({str(whole.error)[:200]}); reading it as two halves")
+        halves = split_box(tile, page.size, rows_only=self.config.cut == "strips")
+        parts: list[_Part] = []
+        for number, box in enumerate(halves, start=1):
+            part = self._request(f"{name}, half {number}", page, box)
+            if part.error is not None:
+                self.say(f"{name}, half {number}: FAILED ({str(part.error)[:200]})")
+                with self._lock:
+                    self._halves_failed += 1
+            parts.append(part)
+        return parts
+
+    def _request(self, name: str, page: Image.Image, tile: BBox) -> _Part:
+        self.say(f"{name}: Gemma is transcribing it")
+        strips = self.config.cut == "strips"
+        cut = crop_tile(page, tile)
+        # White margins would only take detail away from a wide strip.
+        piece = _downscale(cut if strips else pad_square(cut), self.max_side)
+        close_ups: list[Image.Image] = []
+        if strips and self._wants_close_ups(cut):
+            # The model gives every image the same detail, so a whole strip alone
+            # is read worse; its two halves in the same request fix that.
+            for side, part in zip(("left", "right"), side_boxes(tile), strict=True):
+                half = _downscale(pad_square(crop_tile(page, part)), self.max_side)
+                close_ups.append(half)
+                if self.on_image is not None:
+                    self.on_image(f"{name} {side} close-up", part, half)
+        if self.on_image is not None:
+            self.on_image(name, tile, piece)
+        with self._lock:
+            self.requests += 1
+        try:
+            extra: dict[str, Any] = {}
+            if close_ups:
+                extra["more_images"] = close_ups
+            if isinstance(self.client, LocalDocumentVlmClient):
+                extra["token_scores"] = True
+            completion = self.client.complete_structured(
+                build_transcription_messages(close_ups=bool(close_ups)),
+                image=piece,
+                schema=TRANSCRIPTION_SCHEMA,
+                **extra,
+            )
+            if getattr(completion, "done_reason", None) == "length":
+                raise ReaderError("answer was cut off at the output-token limit")
+            items, blanks = parse_answers(
+                completion.text, getattr(completion, "tokens", ())
+            )
+            located = locate_items(
+                items, self.fields, tile=tile, page_index=self.page_index
+            )
+        except ReaderError as exc:
+            return _Part(error=exc)
+        self.say(
+            f"{name}: {len(items)} answers read, "
+            f"{len(located)} belong to configured fields; "
+            f"{len(blanks)} label(s) with nothing written"
+        )
+        with self._lock:
+            self._halves_failed = 0
+            if self.on_batch is not None:
+                self.on_batch(FieldLocalizationBatch(fields=located))
+
+        def kept(found: Sequence[TranscribedItem]) -> list[TranscribedText]:
+            return [
+                TranscribedText(
+                    section=i.section,
+                    label=i.label,
+                    value=i.value,
+                    piece=tile,
+                    model_confidence=i.confidence,
+                )
+                for i in found
+            ]
+
+        return _Part(texts=kept(items), empty=kept(blanks))
+
+    def _wants_close_ups(self, cut: Image.Image) -> bool:
+        if self.config.close_ups == "dense":
+            return _ink(cut) >= self.config.dense_ink_min
+        return self.config.close_ups == "always"
 
 
 class LocalVlmReader:
@@ -312,6 +455,7 @@ class LocalVlmReader:
         progress: Callable[[str], None] | None = None,
         cleanup: PreprocessConfig | None = None,
         on_image: Callable[[str, BBox, Any], None] | None = None,
+        reread: bool = False,
     ) -> FieldLocalizationBatch:
         """Transcribe overlapping page pieces and match their labels to fields.
 
@@ -325,114 +469,124 @@ class LocalVlmReader:
         strips = config.cut == "strips"
         if page.width > page.height:
             rows, cols = (max(1, math.ceil(rows / 2)), 1) if strips else (cols, rows)
-        texts: list[TranscribedText] = []
-        failed = 0
-        answered = 0
-        last_error: ReaderError | None = None
         started = time.perf_counter()
+        original = page
 
         def say(message: str) -> None:
             if progress is not None:
                 progress(f"page {page_index + 1}: {message}")
 
-        # Only for this reading: layout detection still needs the rulings.
-        # Clean-up only helps; if it breaks, the page is still read as it is.
-        try:
-            if cleanup is not None and cleanup.comb_lines.enabled:
-                page, removed = remove_comb_lines(page, cleanup.comb_lines)
-                say(f"character-box lines removed from {removed.combs} row(s)")
-            if cleanup is not None and cleanup.levels.enabled:
-                page = stretch_levels(page, cleanup.levels)
-                say("ink darkened and paper whitened")
-        except Exception as exc:  # noqa: BLE001
-            say(f"clean-up FAILED ({type(exc).__name__}); reading the page without it")
-
+        page = _cleaned(page, cleanup, say)
         tiles = (
             strip_boxes(page, rows, config.tile_overlap)
             if strips
             else tile_boxes(rows, cols, config.tile_overlap)
         )
-        pending = deque(
-            (f"piece {number}/{len(tiles)}", tile, True)
+        jobs = [
+            (f"piece {number}/{len(tiles)}", page, tile)
             for number, tile in enumerate(tiles, start=1)
+        ]
+        if reread:
+            say("poor image: reading it a second time as scanned")
+            jobs += [(f"{name}, as scanned", original, tile) for name, _, tile in jobs]
+        if config.skip_empty_pieces:
+            inked = [job for job in jobs if _ink(crop_tile(job[1], job[2])) > _NO_INK]
+            if len(inked) < len(jobs):
+                say(f"{len(jobs) - len(inked)} piece(s) without ink; not sent")
+            jobs = inked
+        reading = _PageReading(
+            client=client,
+            fields=fields,
+            config=config,
+            page_index=page_index,
+            max_side=self._page_max_side,
+            say=say,
+            on_batch=on_batch,
+            on_image=on_image,
         )
-        halves_failed = 0
-        while pending:
-            name, tile, may_split = pending.popleft()
-            say(f"{name}: Gemma is transcribing it")
-            piece = crop_tile(page, tile)
-            # White margins would only take detail away from a wide strip.
-            piece = _downscale(
-                piece if strips else pad_square(piece), self._page_max_side
-            )
-            close_ups: list[Image.Image] = []
-            if strips:
-                # The model gives every image the same detail, so a whole strip
-                # alone is read worse; its two halves in the same request fix that.
-                for side, part in zip(("left", "right"), side_boxes(tile), strict=True):
-                    half = _downscale(
-                        pad_square(crop_tile(page, part)), self._page_max_side
-                    )
-                    close_ups.append(half)
-                    if on_image is not None:
-                        on_image(f"{name} {side} close-up", part, half)
-            if on_image is not None:
-                on_image(name, tile, piece)
-            try:
-                completion = client.complete_structured(
-                    build_transcription_messages(close_ups=bool(close_ups)),
-                    image=piece,
-                    **({"more_images": close_ups} if close_ups else {}),
-                    schema=TRANSCRIPTION_SCHEMA,
-                )
-                if getattr(completion, "done_reason", None) == "length":
-                    raise ReaderError("answer was cut off at the output-token limit")
-                items = parse_transcription(completion.text)
-                located = locate_items(items, fields, tile=tile, page_index=page_index)
-            except ReaderError as exc:
-                last_error = exc
-                # Both halves failing too means the server, not the piece.
-                if may_split and halves_failed < 2:
-                    say(f"{name}: FAILED ({str(exc)[:200]}); reading it as two halves")
-                    pending.extendleft(
-                        (f"{name}, half {half}", box, False)
-                        for half, box in reversed(
-                            list(
-                                enumerate(
-                                    split_box(tile, page.size, rows_only=strips),
-                                    start=1,
-                                )
-                            )
-                        )
-                    )
-                else:
-                    failed += 1
-                    halves_failed += not may_split
-                    say(f"{name}: FAILED ({str(exc)[:200]})")
-                continue
-            answered += 1
-            halves_failed = 0
-            texts.extend(
-                TranscribedText(
-                    section=item.section, label=item.label, value=item.value, piece=tile
-                )
-                for item in items
-            )
-            say(
-                f"{name}: {len(items)} answers read, "
-                f"{len(located)} belong to configured fields"
-            )
-            if on_batch is not None:
-                on_batch(FieldLocalizationBatch(fields=located))
-        if last_error is not None and answered == 0:
-            raise last_error
+        workers = min(config.max_concurrent_requests, max(1, len(jobs)))
+        if workers == 1:
+            done = [reading.read(*job) for job in jobs]
+        else:
+            # map() keeps page order, so the result does not depend on timing.
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                done = list(pool.map(lambda job: reading.read(*job), jobs))
+        answered = [part for piece in done for part in piece if part.error is None]
+        errors = [part.error for piece in done for part in piece if part.error]
+        if errors and not answered:
+            raise errors[-1]
+        texts = [text for part in answered for text in part.texts]
         return FieldLocalizationBatch(
             fields=locate_texts(texts, fields, page_index=page_index),
             texts=texts,
-            rejected_count=failed,
-            rejection_counts={"request_failed": failed} if failed else {},
+            empty=[text for part in answered for text in part.empty],
+            requests=reading.requests,
+            rejected_count=len(errors),
+            rejection_counts={"request_failed": len(errors)} if errors else {},
             time_ms=(time.perf_counter() - started) * 1000.0,
         )
+
+    def look_again(
+        self,
+        image: Any,
+        questions: Sequence[Question],
+        config: VisionLocalizationConfig,
+        *,
+        page_index: int,
+        cleanup: PreprocessConfig | None = None,
+        progress: Callable[[str], None] | None = None,
+        on_image: Callable[[str, BBox, Any], None] | None = None,
+    ) -> list[SecondAnswer]:
+        """One request per question; a failed one leaves the first reading as it is."""
+        client = self._require_page_client()
+        scanned = _as_rgb(image)
+
+        def say(message: str) -> None:
+            if progress is not None:
+                progress(f"page {page_index + 1}: {message}")
+
+        page = _cleaned(scanned, cleanup, lambda message: None)
+
+        def one(job: tuple[int, Question]) -> SecondAnswer:
+            number, question = job
+            # Clean-up can thin a stroke or drop a dot, so one view stays as scanned:
+            # the wide one when the place is known, the close ones when it is not.
+            views = [(scanned if question.located else page, question.band)]
+            views += [
+                (page if question.located else scanned, box) for box in question.close
+            ]
+            pieces = [
+                _downscale(pad_square(crop_tile(source, box)), self._page_max_side)
+                for source, box in views
+            ]
+            if on_image is not None:
+                for view, ((_, box), piece) in enumerate(
+                    zip(views, pieces, strict=True), start=1
+                ):
+                    on_image(f"second look {number} view {view}", box, piece)
+            extra: dict[str, Any] = {"more_images": pieces[1:]}
+            if isinstance(client, LocalDocumentVlmClient):
+                extra["token_scores"] = True
+            try:
+                completion = client.complete_structured(
+                    build_second_look_messages(question),
+                    image=pieces[0],
+                    schema=SECOND_LOOK_SCHEMA,
+                    **extra,
+                )
+                return parse_second_answer(
+                    completion.text, getattr(completion, "tokens", ())
+                )
+            except ReaderError as exc:
+                say(f"second look {number}: FAILED ({str(exc)[:200]})")
+                return SecondAnswer(FAILED)
+
+        jobs = list(enumerate(questions, start=1))
+        workers = min(config.max_concurrent_requests, max(1, len(jobs)))
+        if workers == 1:
+            return [one(job) for job in jobs]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(one, jobs))
 
     def page_localization_timeout_s(self, field_count: int) -> float:
         """Overall budget for all batches of one page, including split retries."""
@@ -534,6 +688,25 @@ class LocalVlmReader:
             # box placement do not need it. TORUS_OLLAMA_THINK=true restores it.
             think=_optional_env_bool("TORUS_OLLAMA_THINK", default=False),
         )
+
+
+def _cleaned(
+    page: Image.Image, cleanup: PreprocessConfig | None, say: Callable[[str], None]
+) -> Image.Image:
+    """The page as the model should see it; layout detection still needs the rulings.
+
+    Clean-up only helps: if it breaks, the page is still read as it is.
+    """
+    try:
+        if cleanup is not None and cleanup.comb_lines.enabled:
+            page, removed = remove_comb_lines(page, cleanup.comb_lines)
+            say(f"character-box lines removed from {removed.combs} row(s)")
+        if cleanup is not None and cleanup.levels.enabled:
+            page = stretch_levels(page, cleanup.levels)
+            say("ink darkened and paper whitened")
+    except Exception as exc:  # noqa: BLE001
+        say(f"clean-up FAILED ({type(exc).__name__}); reading the page without it")
+    return page
 
 
 def _optional_env_bool(name: str, *, default: bool | None = None) -> bool | None:

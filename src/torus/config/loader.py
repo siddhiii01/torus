@@ -174,7 +174,8 @@ def _apply_local_overrides(
             changes["model"] = model
             changes["version"] = f"{reader.version or '0'}+{model}"
         updated.append(reader.model_copy(update=changes) if changes else reader)
-    return ReadersConfig(readers=updated)
+    # A copy, so timeouts, batch size and cache size survive the override.
+    return readers.model_copy(update={"readers": updated})
 
 
 def _apply_local_pipeline_overrides(
@@ -185,11 +186,14 @@ def _apply_local_pipeline_overrides(
     if overrides.max_pages is not None:
         ingest = pipeline.ingest.model_copy(update={"max_pages": overrides.max_pages})
         pipeline = pipeline.model_copy(update={"ingest": ingest})
-    if overrides.vision_localization is None:
+    changes: dict[str, object] = {}
+    if overrides.vision_localization is not None:
+        changes["enabled"] = overrides.vision_localization
+    if overrides.max_concurrent_requests is not None:
+        changes["max_concurrent_requests"] = overrides.max_concurrent_requests
+    if not changes:
         return pipeline
-    localization = pipeline.layout.vision_localization.model_copy(
-        update={"enabled": overrides.vision_localization}
-    )
+    localization = pipeline.layout.vision_localization.model_copy(update=changes)
     layout = pipeline.layout.model_copy(update={"vision_localization": localization})
     return pipeline.model_copy(update={"layout": layout})
 
@@ -221,7 +225,7 @@ def _apply_remote_llm(
         else reader
         for reader in readers.readers
     ]
-    return pipeline, ReadersConfig(readers=updated)
+    return pipeline, readers.model_copy(update={"readers": updated})
 
 
 def _cross_check(

@@ -49,6 +49,9 @@ class RetryPolicy(_Frozen):
     backoff_s: float = Field(default=2.0, ge=0)
     backoff_factor: float = Field(default=2.0, ge=1.0)
     timeout_s: float = Field(default=600.0, gt=0)
+    timeout_per_page_s: float = Field(
+        default=0.0, ge=0, description="Added for each page of the input file."
+    )
 
 
 class StageOverride(_Frozen):
@@ -56,6 +59,7 @@ class StageOverride(_Frozen):
     backoff_s: float | None = Field(default=None, ge=0)
     backoff_factor: float | None = Field(default=None, ge=1.0)
     timeout_s: float | None = Field(default=None, gt=0)
+    timeout_per_page_s: float | None = Field(default=None, ge=0)
 
 
 class RetentionConfig(_Frozen):

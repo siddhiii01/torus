@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from torus.config.schemas import Cardinality, TemplateConfig
 from torus.core.errors import MappingError
-from torus.core.models import BBox, ValidationResult
+from torus.core.models import BBox, SecondLook, ValidationResult
 from torus.core.types import FieldStatus, FieldType
 
 MAIN_ADDRESS_GROUP = "main"
@@ -82,6 +82,14 @@ class FieldObservation(BaseModel):
         description="Read from a page that holds no answers (blank, checklist, ...).",
     )
     page_type: str | None = None
+    off_route: bool = Field(
+        default=False,
+        description="Its label was read on a page type this column does not expect.",
+    )
+    second_reader_agrees: bool | None = None
+    page_quality: float | None = None
+    model_confidence: float | None = None
+    second_look: SecondLook | None = None
 
 
 class PlannedRow(BaseModel):

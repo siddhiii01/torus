@@ -58,11 +58,12 @@ def test_pin_format_failures_never_repaired(lookups: LazyLookups, bad: str) -> N
     assert not r.passed and r.message == "pin_format"
 
 
-def test_missing_master_fails_closed(tmp_path: Path) -> None:
+def test_missing_master_checks_the_format_but_proves_nothing(tmp_path: Path) -> None:
     (tmp_path / "india_states_uts.txt").write_text("Odisha\n", encoding="utf-8")
     missing = LazyLookups(directory=tmp_path)
     r = make_pin_exists_validator(missing).check("123456", ctx())
-    assert not r.passed and r.message == "lookup_unavailable"
+    assert r.passed and not r.proven and r.message == "pin_directory_unavailable"
+    assert not make_pin_exists_validator(missing).check("12345", ctx()).passed
     loc = make_pin_location_validator(missing, state_key="s", city_key=None)
     assert loc.check("123456", ctx(s="Odisha")).message == "lookup_unavailable"
 

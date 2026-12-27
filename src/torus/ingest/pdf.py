@@ -42,7 +42,13 @@ def load_pdf_pages(
             pdf_page = doc[index]
             image = _render_page(pdf_page, dpi=dpi, pymupdf=pymupdf)
             width, height = image.size
-            page = Page(index=index, width=width, height=height)
+            page = Page(
+                index=index,
+                width=width,
+                height=height,
+                two_tone=_is_two_tone(pdf_page),
+                scan_dpi=_scan_dpi(pdf_page),
+            )
             page.bind_image(image, source_image_version=f"pdf_render_{dpi}dpi_rgb")
             pages.append(page)
             embedded.append(assess_pdf_page_text(pdf_page, index, ingest_config))
@@ -71,6 +77,24 @@ def _render_page(pdf_page: Any, *, dpi: int, pymupdf: Any) -> Any:
         round(pdf_page.rect.height * dpi / 72),
     )
     return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def _scan_dpi(pdf_page: Any) -> int | None:
+    """Real resolution of the largest picture that covers most of the page."""
+    page = pdf_page.rect
+    for image in pdf_page.get_image_info():
+        x0, y0, x1, y1 = image["bbox"]
+        if (x1 - x0) * (y1 - y0) >= 0.5 * page.width * page.height:
+            return max(1, round(72 * int(image["width"]) / float(x1 - x0)))
+    return None
+
+
+def _is_two_tone(pdf_page: Any) -> bool:
+    """Every picture on the page has one bit per dot, as a fax-style scan does."""
+    images = pdf_page.get_image_info()
+    return bool(images) and all(
+        image["bpc"] == 1 and image["colorspace"] == 1 for image in images
+    )
 
 
 def _low_scan_dpi(pdf_page: Any, dpi: int) -> int | None:

@@ -151,10 +151,55 @@ def _estimate_skew_angle(gray: NDArray[np.uint8]) -> float:
     # Projection profile is the primary estimator: upright text maximises
     # row-projection variance. Rect/Hough alone false-fire on sparse forms.
     profile_angle = _angle_from_projection(mask)
+    wide = _wide_tilt(mask)
+    if wide is not None:
+        return wide
     hough_angle = _angle_from_hough(gray, mask)
     if hough_angle is not None and abs(hough_angle - profile_angle) <= 2.5:
         return _normalize_skew_angle(0.5 * (profile_angle + hough_angle))
     return _normalize_skew_angle(profile_angle)
+
+
+_WIDE_SIDE = 700  # pixels: enough to see text lines, cheap to rotate
+_WIDE_LEAD = 1.5
+
+
+def _wide_tilt(mask: NDArray[np.uint8]) -> float | None:
+    """A tilt of 12 to 45 degrees, as in a careless photo; None when not clear.
+
+    Such an angle is accepted only when text lines stand out far better there than
+    anywhere near upright: turning a straight page would be worse than leaving it.
+    """
+    scale = _WIDE_SIDE / max(mask.shape)
+    small = mask
+    if scale < 1.0:
+        size = (max(1, int(mask.shape[1] * scale)), max(1, int(mask.shape[0] * scale)))
+        small = cast(
+            NDArray[np.uint8], cv2.resize(mask, size, interpolation=cv2.INTER_AREA)
+        )
+    coarse = _row_contrast(small, np.arange(-45.0, 45.5, 1.5))
+    near = max(score for angle, score in coarse.items() if abs(angle) <= 12.0)
+    angle = max(coarse, key=lambda a: coarse[a])
+    if abs(angle) <= 12.0 or coarse[angle] < _WIDE_LEAD * max(near, 1e-9):
+        return None
+    fine = _row_contrast(small, np.arange(angle - 1.5, angle + 1.75, 0.25))
+    return max(fine, key=lambda a: fine[a])
+
+
+def _row_contrast(
+    mask: NDArray[np.uint8], angles: NDArray[np.float64]
+) -> dict[float, float]:
+    """Row-to-row ink variation per angle, on a canvas that keeps every corner."""
+    height, width = mask.shape[:2]
+    side = int(np.ceil(np.hypot(height, width)))
+    found: dict[float, float] = {}
+    for angle in angles:
+        matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), float(angle), 1.0)
+        matrix[0, 2] += (side - width) / 2.0
+        matrix[1, 2] += (side - height) / 2.0
+        rows = cv2.warpAffine(mask, matrix, (side, side)).mean(axis=1)
+        found[float(angle)] = float(np.var(np.diff(rows)))
+    return found
 
 
 def _angle_from_projection(

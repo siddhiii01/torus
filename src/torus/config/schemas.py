@@ -46,6 +46,23 @@ class ConfidenceThresholds(BaseModel):
 
     confirmed_min: float = Field(ge=0.0, le=1.0)
     likely_min: float = Field(ge=0.0, le=1.0)
+    confirm_by_rule: bool = Field(
+        default=False,
+        description=(
+            "Without a calibrator, confirm a value two readers agree on and that "
+            "passes its checks (torus.service.confirm). Turn on only after it "
+            "showed no wrong confirmed value on labelled documents."
+        ),
+    )
+    confirm_min_model_confidence: float = Field(
+        default=0.9,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "confirm_by_rule: the vision model must be at least this sure of every "
+            "part of the value, when the server returns its confidence."
+        ),
+    )
 
     @model_validator(mode="after")
     def _likely_not_above_confirmed(self) -> ConfidenceThresholds:
@@ -296,6 +313,10 @@ class DenoiseConfig(BaseModel):
         le=30.0,
         description="Filter strength for cv2.fastNlMeansDenoisingColored.",
     )
+    skip_two_tone: bool = Field(
+        default=True,
+        description="Leave out pure black-and-white scans: they have no grain.",
+    )
     template_window_size: int = Field(
         default=7,
         ge=3,
@@ -401,6 +422,10 @@ class LevelsConfig(BaseModel):
     enabled: bool = False
     black_point: float = Field(default=0.13, ge=0.0, lt=0.5)
     white_point: float = Field(default=0.75, ge=0.5, le=1.0)
+    whiten: bool = Field(
+        default=True,
+        description="False: only darken ink; light greys and paper stay as scanned.",
+    )
 
 
 class ScanEdgeConfig(BaseModel):
@@ -675,6 +700,15 @@ class ClassifyConfig(BaseModel):
         default="other",
         min_length=1,
         description="Used when no strategy can run or the label is unknown.",
+    )
+    second_type_below: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Below this confidence a page is also searched for the fields of its "
+            "second most likely type. 0 = never."
+        ),
     )
     vlm: ClassifyVlmConfig = Field(default_factory=ClassifyVlmConfig)
     trained: ClassifyTrainedConfig = Field(default_factory=ClassifyTrainedConfig)
@@ -1100,6 +1134,45 @@ class VisionLocalizationConfig(BaseModel):
     tile_rows: int = Field(default=3, ge=1, le=8)
     tile_cols: int = Field(default=2, ge=1, le=8)
     tile_overlap: float = Field(default=0.2, ge=0.0, le=0.5)
+    skip_empty_pieces: bool = Field(
+        default=False, description="Do not send a piece with no ink on it."
+    )
+    close_ups: Literal["always", "dense", "never"] = Field(
+        default="always",
+        description=(
+            "strips: also send each strip's enlarged left and right side. dense: "
+            "only for strips with at least dense_ink_min of dark pixels."
+        ),
+    )
+    dense_ink_min: float = Field(default=0.02, ge=0.0, le=1.0)
+    max_concurrent_requests: int = Field(default=1, ge=1, le=16)
+    reread_poor_pages: bool = Field(
+        default=False,
+        description=(
+            "Read a page of poor image quality a second time without ink clean-up. "
+            "Different answers then go to review as a conflict. Doubles its requests."
+        ),
+    )
+    second_reader: Literal["tesseract"] | None = Field(
+        default=None,
+        description=(
+            "transcribe: a reader on this machine that finds each value's exact "
+            "place and reads it independently. Skipped when not installed."
+        ),
+    )
+    second_look: bool = Field(
+        default=False,
+        description=(
+            "transcribe: ask the model again about each doubtful answer, with "
+            "closer pictures and the rule for that kind of answer. One request each."
+        ),
+    )
+    second_look_below: float = Field(
+        default=0.9,
+        ge=0.0,
+        le=1.0,
+        description="An answer the model was less sure of than this is doubtful.",
+    )
 
 
 class LayoutConfig(BaseModel):
@@ -1940,11 +2013,11 @@ class TemplateConfig(BaseModel):
         default=None,
         description="Eval row alignment; when null, rows align by index.",
     )
-    one_person_unless_named: bool = Field(
+    one_person: bool = Field(
         default=False,
         description=(
-            "Keep a file on one person's row unless page text names a role such as "
-            "co-applicant. Without text, a repeated form page is not a new person."
+            "Keep a file on one person's row. For packs whose printed forms name a "
+            "borrower and guarantor on most pages: those words are not new people."
         ),
     )
     secondary_sections: list[str] = Field(
@@ -2102,6 +2175,12 @@ class LocalOverrides(BaseModel):
         default=None,
         ge=1,
         description="Load only this many pages from the start of each file.",
+    )
+    max_concurrent_requests: int | None = Field(
+        default=None,
+        ge=1,
+        le=16,
+        description="Page pieces sent to the vision model at the same time.",
     )
 
     @field_validator("reader_models")

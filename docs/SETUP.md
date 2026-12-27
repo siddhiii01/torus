@@ -35,6 +35,7 @@ Environment variables (put them in `.env`, which is git-ignored):
 | `HF_HOME`, `DOCTR_CACHE_DIR` | Point these inside `TORUS_MODEL_DIR`. |
 | `TORUS_LLM_URL` | Local model server for VLMs/LLMs (vLLM or Ollama), e.g. `http://localhost:11434`. Must be local or internal. |
 | `TORUS_REMOTE_LLM_URL`, `_API_KEY`, `_ID`, `_MODEL` | Optional remote OpenAI-compatible Gemma. When the URL is set it replaces the local model for reading, localization, page classification and mapping, and **document content is sent to it**. Copy `.env.example` to `.env`, fill it in, then run `python -m torus.core.remote_llm` to check it. |
+| `TORUS_REMOTE_LLM_TIMEOUT_S` | Longest wait for one remote answer, in seconds (default 900). A request that runs out of time is tried once more. |
 
 ### `TORUS_DATA_DIR` layout
 
@@ -155,18 +156,23 @@ replaces them on the next run.
 
 ### Local multimodal reader
 
-The configured field reader is `local_vlm` (`general_vlm` family), served through the local Ollama
-endpoint in `TORUS_LLM_URL`. The default model is `gemma4:26b`; `gemma4:e4b` is the planned faster
+The configured field reader is `local_vlm` (`general_vlm` family). When `TORUS_REMOTE_LLM_URL` is set,
+the remote model named in `TORUS_REMOTE_LLM_MODEL` replaces every model tag in `config/`, and page
+images are sent to that server. Otherwise the reader uses the local Ollama endpoint in
+`TORUS_LLM_URL`, as described here. The local model is `gemma4:26b`; `gemma4:e4b` is the planned faster
 fallback, and `mistral-small3.x` may be evaluated as an optional second opinion. Before using a tag,
 verify its exact name and `vision` capability with `ollama show <tag>`. Models must already be
-available locally; Torus does not download them or send document content to an external service.
+available locally; Torus does not download them.
 
 The reader name is provider-neutral while the configured model tag selects the local model. The same
-reader handles field-crop reading and page-level localization. When enabled, Gemma receives the
-preprocessed page and the configured field specs, then proposes normalized label/value boxes directly;
-the proposals are validated before they are used for crops. OCR and OpenCV remain separate evidence
-sources and can provide a candidate-selection fallback when the reader lacks page localization.
-Values from unverified model-proposed boxes remain in review.
+reader handles field-crop reading and page-level localization. The configured mode is `transcribe`
+(`layout.vision_localization` in `config/pipeline.yaml`): each page is cut into overlapping strips, the
+model copies every label and answer, and Torus matches the labels to columns in code. Tesseract, when
+installed, then looks for each answer on the page to give its exact place and a second reading. The
+older `boxes` mode, in which the model proposes boxes that are read again, is still available.
+Without a calibrator a value is confirmed only by
+`confidence.confirm_by_rule` (currently on): both readers read the same text, its checks pass, the
+model was sure of it, and no other answer competes. Everything else goes to review.
 
 Crop transcription uses one structured JSON response per field, temperature zero, and a small output
 budget. Crops are resized proportionally when needed, then padded to square without stretching or

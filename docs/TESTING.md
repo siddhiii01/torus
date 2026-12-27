@@ -90,6 +90,20 @@ python -m torus.eval readers  --set <set> --report <file> [--reader NAME]
 `eval readers` is the reader bake-off (needs readers installed). `eval run` scores predictions you
 already produced; there is no one-command "run and score" yet.
 
+### Score real runs against labels
+
+1. `python -m torus.eval label-sheet labels.xlsx --template deb_v1` writes an empty sheet. Keep it
+   outside the repo. Type the correct answers: blank = not checked, `-` = the document has none.
+2. `python -m torus.eval label-sheet labels.xlsx --template deb_v1 --import <pdf-folder> --set deb_dev`
+   turns it into a test set under `TORUS_DATA_DIR`.
+3. Run `torus run` on those PDFs once.
+4. `python -m torus.eval readings --set deb_dev --readings-dir <output-folder> --report report.json`
+   scores the saved readings: right, wrong, not found, review and silent errors, per column, field type
+   and page type. It calls no model, so repeat it after every rule change. Reports hold numbers only.
+
+Add `--confirm-by-rule` to measure automatic confirmation. If it shows **any** silent error (a wrong
+value marked confirmed), set `confidence.confirm_by_rule: false` in `config/pipeline.yaml`.
+
 ## 7. Service
 
 ```
@@ -123,6 +137,23 @@ outside the repo. A rebuild cannot change what was read, only where it is placed
 Extra sheets in each workbook: `Torus Columns` (one outcome for each of the 73
 columns), `Torus Unmatched` (text that no column took, and pages not fully read),
 `Torus Review` (alternatives and reasons).
+
+## Find out why a column is empty
+
+`<name>_stages.json` beside each workbook says what happened to every column on every page: matched,
+label seen but nothing written, request failed, page skipped, or label not seen. It also holds the
+settings used. It has counts and codes only.
+
+## Continue a stopped run
+
+A run saves its progress after every page. Repeat the same command with `--resume`: pages already read
+with the same file and settings are not sent again. Pages that failed are tried again.
+
+## Faster runs
+
+In `config/pipeline.yaml` under `layout.vision_localization`: `skip_empty_pieces` (on), `close_ups`
+(`dense` or `never` sends fewer images, but may cost accuracy) and `max_concurrent_requests` (also in
+`config/local.yaml`; only if the model server allows parallel requests).
 
 ## See what is sent to the model
 

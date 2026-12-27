@@ -103,7 +103,7 @@ readers:
     min_vram_gb: 0
     min_ram_gb: 24
     device: cpu
-    model: gemma4:26b
+    model: gemma4:26b  # local model; TORUS_REMOTE_LLM_MODEL replaces it
     version: null
     module: torus.readers.general_vlm.local_vlm
     capabilities:

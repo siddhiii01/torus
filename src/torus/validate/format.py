@@ -208,7 +208,7 @@ def _account_number(value: str, ctx: ValidationContext) -> str | None:
 
 # --- dates ------------------------------------------------------------------
 
-_DATE_DMY = re.compile(r"(\d{1,2})([/.\-])(\d{1,2})\2(\d{4})")
+_DATE_DMY = re.compile(r"(\d{1,2})\s*([/.\-\s])\s*(\d{1,2})\s*\2\s*(\d{4})")
 _DATE_ISO = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 _DATE_COMPACT = re.compile(r"(\d{2})(\d{2})(\d{4})")  # comb-box DDMMYYYY
 
@@ -220,6 +220,9 @@ def parse_date(value: str) -> date | str:
     ambiguous. Shared with the plausibility rules (P7.4).
     """
     s = value.strip()
+    joined = "".join(s.split())
+    if _DATE_COMPACT.fullmatch(joined):
+        s = joined  # one digit per box is often read as "12 05 19 8 5"
     if m := _DATE_ISO.fullmatch(s):
         y, mo, d = int(m[1]), int(m[2]), int(m[3])
     elif m := _DATE_DMY.fullmatch(s):
@@ -240,7 +243,99 @@ def _date(value: str, _ctx: ValidationContext) -> str | None:
     return parsed if isinstance(parsed, str) else None
 
 
+# --- plain text fields -------------------------------------------------------
+# Deliberately wide: they catch text that landed in the wrong column (a number as
+# a name, a heading as a rate), not unusual but honest answers.
+
+
+def _letters(value: str) -> int:
+    return sum(ch.isalpha() for ch in value)
+
+
+def _plain_name(value: str, _ctx: ValidationContext) -> str | None:
+    """A person or a firm: mostly letters, but a firm may carry a number."""
+    letters = _letters(value)
+    if letters < 2:
+        return "too_few_letters"
+    digits = sum(ch.isdigit() for ch in value)
+    return "mostly_digits" if "@" in value or digits > letters // 2 else None
+
+
+_GENDERS = frozenset({"m", "f", "male", "female", "transgender", "other", "others"})
+
+
+def _gender(value: str, _ctx: ValidationContext) -> str | None:
+    word = re.sub(r"[^a-z]", "", value.casefold())
+    return None if word in _GENDERS else "not_a_gender"
+
+
+def _place_name(value: str, _ctx: ValidationContext) -> str | None:
+    if _letters(value) < 2:
+        return "too_few_letters"
+    return "has_digits" if any(ch.isdigit() for ch in value) else None
+
+
+def _address_text(value: str, _ctx: ValidationContext) -> str | None:
+    s = strip_separators(value)
+    if not any(ch.isalnum() for ch in s):
+        return "no_text"
+    if "@" in s:
+        return "looks_like_email"
+    return "looks_like_phone" if _DIGITS.fullmatch(s) and len(s) >= 8 else None
+
+
+_STD_CODE = re.compile(r"0?[1-9]\d{1,3}")
+
+
+def _std_code(value: str, _ctx: ValidationContext) -> str | None:
+    return None if _STD_CODE.fullmatch(strip_separators(value)) else "bad_pattern"
+
+
+# Listing status, industry code, state, year, ownership, registration number.
+_CIN = re.compile(r"[LU]\d{5}[A-Z]{2}(?:18|19|20)\d{2}[A-Z]{3}\d{6}")
+
+
+def _cin(value: str, _ctx: ValidationContext) -> str | None:
+    s = strip_separators(value).upper()
+    if len(s) != 21:
+        return "bad_length"
+    return None if _CIN.fullmatch(s) else "bad_pattern"
+
+
+def _ration_card(value: str, _ctx: ValidationContext) -> str | None:
+    """States number them differently: only length and characters are common."""
+    s = re.sub(r"[^0-9A-Za-z]", "", value)
+    if not any(ch.isdigit() for ch in s):
+        return "no_digits"
+    return None if 5 <= len(s) <= 20 else "bad_length"
+
+
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_MAX_RATE = 60.0
+
+
+def _interest_rate(value: str, _ctx: ValidationContext) -> str | None:
+    """A rate, or a formula with one ("base rate + 2.5%")."""
+    numbers = [float(n) for n in _NUMBER.findall(value)]
+    if not numbers:
+        return "no_number"
+    return "out_of_range" if max(numbers) > _MAX_RATE else None
+
+
+def _short_text(value: str, _ctx: ValidationContext) -> str | None:
+    return None if _letters(value) >= 2 else "too_few_letters"
+
+
 FORMAT_VALIDATORS: tuple[RuleValidator, ...] = (
+    RuleValidator("plain_name", _plain_name),
+    RuleValidator("gender", _gender),
+    RuleValidator("place_name", _place_name),
+    RuleValidator("address_text", _address_text),
+    RuleValidator("std_code", _std_code),
+    RuleValidator("cin", _cin),
+    RuleValidator("ration_card", _ration_card),
+    RuleValidator("interest_rate", _interest_rate),
+    RuleValidator("short_text", _short_text),
     RuleValidator("indian_mobile", _indian_mobile),
     RuleValidator("indian_landline", _indian_landline),
     RuleValidator("email", _email),

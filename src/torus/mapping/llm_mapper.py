@@ -31,9 +31,11 @@ from torus.core.types import FieldStatus, FieldType
 from torus.logging import get_logger
 from torus.mapping.answers import (
     NOT_APPLICABLE,
+    edit_distance,
     filler_texts,
     fits_field,
     is_unticked_choice,
+    same_but_misread,
 )
 from torus.mapping.answers import words as _words
 from torus.mapping.deterministic import decide_direct
@@ -62,6 +64,7 @@ REASON_UNASSIGNED = "unassigned_candidates"
 REASON_LLM_DISABLED = "llm_disabled"
 REASON_NO_USABLE = "no_usable_answer"
 REASON_FURTHER_VALUE = "further_value_of"
+REASON_OFF_ROUTE = "FOUND ON AN UNEXPECTED PAGE TYPE"
 
 _STATUS_RANK = {
     FieldStatus.CONFIRMED: 3,
@@ -302,19 +305,21 @@ def _prefer(
     def secondary(item: FieldObservation) -> bool:
         return not own_block and _is_secondary(item, template)
 
+    settled, looked = _settle_second_looks(found)
     answers = [
         item
-        for item in found
+        for item in settled
         if not item.doubtful_page and _is_answer(item, template, filler)
     ]
     if not answers:
         return [], "NOT USED: " + _listing(found)
     kept = [item for item in answers if not secondary(item)]
-    note = ""
+    note = looked
     if not kept:
         kept = answers
         sections = sorted({item.section_id or "" for item in answers})
-        note = f"ONLY IN SECTION {', '.join(sections)}: may not be the applicant's"
+        only = f"ONLY IN SECTION {', '.join(sections)}: may not be the applicant's"
+        note = "; ".join(filter(None, [note, only]))
     # "NA" in one place does not compete with a real answer in another.
     kept = [item for item in kept if _words(item.text) not in NOT_APPLICABLE] or kept
     # Quality before quantity: junk read twice must not beat one sound answer.
@@ -322,6 +327,10 @@ def _prefer(
     if not fitting and spec.type in _SHAPED_TYPES:
         return [], "NOT USED: " + _listing(found)
     kept = fitting or kept
+    # Text from an unexpected page type fills a gap; it never beats a normal one.
+    kept = [item for item in kept if not item.off_route] or kept
+    if kept[0].off_route:
+        note = "; ".join(filter(None, [note, REASON_OFF_ROUTE]))
     kept = [
         item
         for item in kept
@@ -353,11 +362,109 @@ def _prefer(
     if winner is not None:
         kept = [item for item in kept if item.text == winner[0]]
         note = "; ".join(filter(None, [note, f"READ THE SAME {winner[1]} TIMES"]))
+    # The clearest page first: its box and spelling represent the value.
+    kept = sorted(kept, key=lambda item: -(item.page_quality or 0.0))
+    kept, why = _best_spelling(
+        spec, kept, [item for item in answers if own_block or not secondary(item)]
+    )
+    note = "; ".join(filter(None, [note, why]))
     main = {_normalise(item.text) for item in kept}
     others = [item for item in found if _normalise(item.text) not in main]
     if others:
         note = "; ".join(filter(None, [note, "ALSO ON PAGE: " + _listing(others)]))
     return kept, note
+
+
+def _settle_second_looks(
+    found: Sequence[FieldObservation],
+) -> tuple[list[FieldObservation], str]:
+    """Of two readings of one place, the better one; the other stays in the note.
+
+    A failed format check loses first. Then a value both looks gave beats one that
+    only one gave, then one that was also read at another place. Then the model's own
+    confidence decides, and on a tie the closer second picture. The cell is never
+    confirmed when the two looks differ.
+    """
+
+    def place(item: FieldObservation) -> tuple[int, str, str]:
+        return (item.page_index, item.section_id or "", _words(item.pdf_label or ""))
+
+    def read_elsewhere(item: FieldObservation) -> bool:
+        return any(
+            place(other) != place(item) and _compact(other.text) == _compact(item.text)
+            for other in found
+        )
+
+    def rank(item: FieldObservation) -> tuple[bool, bool, bool, float, bool]:
+        return (
+            all(result.passed for result in item.validator_results),
+            item.second_look == "same",
+            read_elsewhere(item),
+            item.model_confidence or 0.0,
+            item.second_look == "changed",
+        )
+
+    lost: list[FieldObservation] = []
+    for first in found:
+        if first.second_look != "doubted":
+            continue
+        rivals = [
+            item
+            for item in found
+            if item.second_look in ("same", "changed") and place(item) == place(first)
+        ]
+        if rivals:
+            # A label can repeat on a page: compare with the reading nearest to it.
+            rival = min(
+                rivals,
+                key=lambda r: edit_distance(_compact(r.text), _compact(first.text)),
+            )
+            lost.append(min(first, rival, key=rank))
+    kept = [item for item in found if not any(item is other for other in lost)]
+    return kept, "SECOND LOOK READ IT DIFFERENTLY" if lost else ""
+
+
+# Below this lead the model is about as sure of both spellings.
+_CLEARLY_SURER = 0.05
+
+
+def _best_spelling(
+    spec: FieldSpec, kept: list[FieldObservation], answers: list[FieldObservation]
+) -> tuple[list[FieldObservation], str]:
+    """Of slightly different readings of one value, the one read most surely.
+
+    The model's own confidence decides. When it is as sure of two spellings, or
+    gave no confidence, the one local OCR read as well wins. Any page may take
+    part: a name on an approval memo is a better witness than a guess on a form.
+    """
+    chosen = {_compact(item.text) for item in kept}
+    pool = [
+        item
+        for item in answers
+        if all(same_but_misread(_compact(item.text), text) for text in chosen)
+        and fits_field(spec, item.text)
+        and all(result.passed for result in item.validator_results)
+    ]
+    readings: dict[str, list[FieldObservation]] = {}
+    for item in pool:
+        readings.setdefault(_compact(item.text), []).append(item)
+    if len(readings) < 2 or not chosen <= set(readings):
+        return kept, ""
+    sure = {
+        text: max((i.model_confidence for i in items if i.model_confidence), default=0)
+        for text, items in readings.items()
+    }
+    first, second = sorted(sure, key=lambda text: sure[text], reverse=True)[:2]
+    if sure[second] and sure[first] - sure[second] >= _CLEARLY_SURER:
+        return readings[first], "SPELLING THE MODEL WAS SUREST OF"
+    seen_twice = [
+        text
+        for text, items in readings.items()
+        if any(item.second_reader_agrees for item in items)
+    ]
+    if len(seen_twice) == 1:
+        return readings[seen_twice[0]], "SPELLING BOTH READERS AGREE ON"
+    return kept, ""
 
 
 def _compact(text: str) -> str:
@@ -418,6 +525,7 @@ def _place_further_values(
         if (
             not free
             or item.doubtful_page
+            or item.off_route
             or (not own_block and _is_secondary(item, template))
             or not _is_answer(item, template, filler)
             or not item.validator_results

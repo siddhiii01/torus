@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from torus.config.schemas import FieldSpec, TemplateConfig
+from torus.config.schemas import Cardinality, FieldSpec, TemplateConfig
 from torus.core.errors import IngestError
 from torus.core.models import (
     ExtractionResult,
@@ -31,7 +31,13 @@ from torus.mapping.rows import (
     group_address_blocks,
     plan_rows,
 )
-from torus.readers.general_vlm.transcription import locate_texts, unmatched_texts
+from torus.readers.general_vlm.transcription import (
+    OFF_ROUTE,
+    locate_off_route,
+    locate_texts,
+    unmatched_texts,
+)
+from torus.service.confirm import confirm_cells
 from torus.validate.registry import run_validators
 
 
@@ -42,7 +48,21 @@ class SavedPage(BaseModel):
     page_type: str | None = None
     doubtful: bool = False
     unread: bool = False
+    skipped: bool = Field(default=False, description="Blank page: never sent.")
+    also_types: list[str] = Field(
+        default_factory=list,
+        description="Next most likely page types, searched too when unsure.",
+    )
+    requests: int = Field(default=0, ge=0, description="Model requests made.")
+    quality: float | None = None
     texts: list[TranscribedText] = Field(default_factory=list)
+    empty: list[TranscribedText] = Field(
+        default_factory=list, description="Labels seen with nothing written."
+    )
+    set_aside: list[TranscribedText] = Field(
+        default_factory=list,
+        description="Second readings that seem to be about another row; not used.",
+    )
 
 
 class SavedReadings(BaseModel):
@@ -57,6 +77,20 @@ class SavedReadings(BaseModel):
     page_count: int | None = Field(description="None when the file was cut short.")
     owners: list[PageOwner]
     pages: list[SavedPage]
+    config_hash: str | None = Field(
+        default=None, description="Settings the pages were read with."
+    )
+
+    def reusable_pages(
+        self, *, document_id: str, template_id: str, config_hash: str
+    ) -> dict[int, SavedPage]:
+        """Pages a stopped run already read, if file and settings are the same."""
+        same = (self.document_id, self.template_id, self.config_hash) == (
+            document_id,
+            template_id,
+            config_hash,
+        )
+        return {p.index: p for p in self.pages if same and not p.unread}
 
     def save(self, path: Path) -> None:
         """Replace ``path`` whole: a stopped run must not leave half a file."""
@@ -73,14 +107,37 @@ class SavedReadings(BaseModel):
             raise IngestError(f"{path.name} is not a saved readings file") from exc
 
 
-def fields_for_page(template: TemplateConfig, page_type: str | None) -> list[FieldSpec]:
-    """Columns routed to a page type, or every routed column when it has none."""
-    readable = [
+def readable_fields(template: TemplateConfig) -> list[FieldSpec]:
+    return [
         f
         for f in template.scored_fields()
         if f.duplicate_of is None and f.derived is None and f.look_in
     ]
-    return [f for f in readable if page_type in f.look_in] or readable
+
+
+def fields_for_page(
+    template: TemplateConfig, page_type: str | None, also: Sequence[str] = ()
+) -> list[FieldSpec]:
+    """Columns routed to a page's type(s), or every routed column when none is."""
+    readable = readable_fields(template)
+    types = {page_type, *also}
+    return [f for f in readable if types & set(f.look_in)] or readable
+
+
+def off_route_fields(
+    template: TemplateConfig, routed: Sequence[FieldSpec]
+) -> list[FieldSpec]:
+    """Columns not expected on a page, whose labels are still worth noticing.
+
+    Address columns are left out: a stray address would add a row to the workbook.
+    Their text stays on the unmatched sheet instead.
+    """
+    keys = {f.key for f in routed}
+    return [
+        f
+        for f in readable_fields(template)
+        if f.key not in keys and f.cardinality is not Cardinality.PER_ADDRESS
+    ]
 
 
 def observe_saved(
@@ -89,9 +146,13 @@ def observe_saved(
     """The same observations a live transcription run makes from these readings."""
     found: list[FieldObservation] = []
     for page in saved.pages:
-        fields = fields_for_page(template, page.page_type)
-        specs = {spec.key: spec for spec in fields}
-        located = locate_texts(page.texts, fields, page_index=page.index)
+        fields = fields_for_page(template, page.page_type, page.also_types)
+        others = off_route_fields(template, fields)
+        specs = {spec.key: spec for spec in (*fields, *others)}
+        located = [
+            *locate_texts(page.texts, fields, page_index=page.index),
+            *locate_off_route(page.texts, fields, others, page_index=page.index),
+        ]
         for number, item in enumerate(located):
             text = item.value.strip()
             if not text:
@@ -113,9 +174,14 @@ def observe_saved(
                     confidence=0.0,
                     anchored=True,
                     doubtful_page=page.doubtful,
+                    off_route=item.reason == OFF_ROUTE,
                     page_type=page.page_type,
                     validator_results=run_validators(spec.validators, text, context),
                     localization_method=item.method,
+                    second_reader_agrees=item.second_reader_agrees,
+                    page_quality=page.quality,
+                    model_confidence=item.model_confidence,
+                    second_look=item.second_look,
                     section_id=item.section_id,
                 )
             )
@@ -148,6 +214,8 @@ def build_result(
     llm_client: JsonLlmClient | None,
     *,
     config_hash: str,
+    by_rule: bool = False,
+    min_confidence: float = 0.9,
 ) -> ExtractionResult:
     """Rows, rule-filled columns and leftovers: shared by a run and a rebuild."""
     grouped = group_address_blocks(saved.owners, observations, template)
@@ -160,9 +228,15 @@ def build_result(
         pages=page_facts(saved.pages, observations),
         file_stem=saved.file_stem,
     )
-    fields = template.scored_fields()
+    if by_rule:
+        rows = confirm_cells(
+            rows, observations, template, min_confidence=min_confidence
+        )
     unmatched: list[UnmatchedText] = []
     for page in saved.pages:
+        # Against the page's own columns: text used from an unexpected page type
+        # is listed here as well, so a person sees that it was unusual.
+        fields = fields_for_page(template, page.page_type, page.also_types)
         unmatched.extend(unmatched_texts(page.texts, fields, page_index=page.index))
     return ExtractionResult(
         document_id=saved.document_id,
@@ -175,9 +249,24 @@ def build_result(
 
 
 def rebuild(
-    saved: SavedReadings, template: TemplateConfig, *, config_hash: str
+    saved: SavedReadings,
+    template: TemplateConfig,
+    *,
+    config_hash: str,
+    by_rule: bool = False,
+    min_confidence: float = 0.9,
 ) -> ExtractionResult:
     """Make the result again from saved readings; no model is called."""
+    if template.one_person:  # also for readings saved before the setting existed
+        shared = {"person_index": None, "person_role": None}
+        owners = [owner.model_copy(update=shared) for owner in saved.owners]
+        saved = saved.model_copy(update={"owners": owners})
     return build_result(
-        saved, observe_saved(saved, template), template, None, config_hash=config_hash
+        saved,
+        observe_saved(saved, template),
+        template,
+        None,
+        config_hash=config_hash,
+        by_rule=by_rule,
+        min_confidence=min_confidence,
     )
