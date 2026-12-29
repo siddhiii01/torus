@@ -59,6 +59,8 @@ class BBox(BaseModel):
 
 # Value read by transcribing a piece of the page; its box is that whole piece.
 TRANSCRIPTION_METHOD = "vlm_page_transcription"
+# In place of a printed label: the model worked the answer out from the page.
+WORKED_OUT_LABEL = "(worked out, not written)"
 
 
 SecondLook = Literal["same", "changed", "doubted", "unclear"]
@@ -146,6 +148,10 @@ class TranscribedText(BaseModel):
     piece: BBox
     value_box: BBox | None = Field(
         default=None, description="The value itself, when local OCR found it."
+    )
+    asked_field: str | None = Field(
+        default=None,
+        description="The field the model gave this answer for; None = match its label.",
     )
     second_reader_agrees: bool | None = None
     model_confidence: float | None = Field(

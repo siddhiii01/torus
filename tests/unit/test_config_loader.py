@@ -529,3 +529,19 @@ def test_load_template_round_trip(tmp_path: Path) -> None:
     assert isinstance(template, TemplateConfig)
     assert template.id == "solo_v1"
     assert template.field("a") is not None
+
+
+def test_deb_descriptions_follow_one_layout() -> None:
+    """A person and a model both read them, so no part may be missing."""
+    for field in load_config().template("deb_v1").fields:
+        parts = [line.split(":")[0] for line in field.description.splitlines()]
+        read_from_page = not field.passthrough and field.derived is None
+        middle = (
+            ["WHERE TO LOOK", "HOW TO CHOOSE", "NOT", "FORMAT"]
+            if read_from_page
+            else ["HOW IT IS FILLED", "NOT"]
+        )
+        expected = ["MEANING", *middle, "IF MISSING"]
+        assert [part for part in parts if part in expected] == expected, field.key
+        team_only = "Always leave it empty" in field.description
+        assert team_only is field.passthrough, field.key

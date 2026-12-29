@@ -41,6 +41,12 @@ def is_unticked_choice(text: str) -> bool:
     return len(set(options)) >= 2 and set(options) <= _CHOICES
 
 
+def is_written_remark(text: str) -> bool:
+    """Plain words where a number belongs ("APPLIED FOR"): a person should see them."""
+    parts = words(text).split()
+    return len(parts) >= 2 and all(len(p) >= 3 and p.isalpha() for p in parts)
+
+
 def fits_field(spec: FieldSpec, text: str) -> bool:
     """Loose shape check: could this be such a value, even if badly read?
 
@@ -48,6 +54,8 @@ def fits_field(spec: FieldSpec, text: str) -> bool:
     format still fits; plain words in a date or phone column do not.
     """
     digits = sum(ch.isdigit() for ch in text)
+    if digits < spec.min_digits:
+        return False
     if spec.type is FieldType.PHONE_IN:
         return digits >= _MIN_PHONE_DIGITS
     if spec.type is FieldType.DATE:

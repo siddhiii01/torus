@@ -230,3 +230,25 @@ def test_what_no_column_takes_is_listed_once() -> None:
     texts = [_text("", "Pet", "CAT", 0.0), _text("", "pet", "cat", 0.4)]
     left = unmatched_texts(texts, [_field("city", "City")], page_index=3)
     assert [(item.page_index, item.value) for item in left] == [(3, "CAT")]
+
+
+@pytest.mark.parametrize(
+    "printed", ["12. * Gender", "(4) Gender", "7) Gender", "Gender"]
+)
+def test_a_question_number_is_not_part_of_the_label(printed: str) -> None:
+    fields = [_field("sex", "Gender"), _field("line2", "Address 2")]
+    assert [f.key for f in fields_for_label(printed, fields)] == ["sex"]
+    assert [f.key for f in fields_for_label("3. Address 2", fields)] == ["line2"]
+    assert fields_for_label("3. Address 1", fields) == []
+
+
+def test_a_mobile_number_on_the_email_line_is_a_mobile_number() -> None:
+    email = _field("email", "E-mail").model_copy(update={"type": FieldType.EMAIL})
+    mobile = _field("mobile", "Mobile").model_copy(
+        update={"value_pattern": "[6-9][0-9]{9}"}
+    )
+    fields = [email, mobile]
+    assert [f.key for f in fields_for_item("E-mail", "9876543210", fields)] == [
+        "mobile"
+    ]
+    assert [f.key for f in fields_for_item("E-mail", "a@b.in", fields)] == ["email"]

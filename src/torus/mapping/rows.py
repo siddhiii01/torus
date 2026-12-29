@@ -90,6 +90,9 @@ class FieldObservation(BaseModel):
     page_quality: float | None = None
     model_confidence: float | None = None
     second_look: SecondLook | None = None
+    doubt: str | None = Field(
+        default=None, description="What else on the paper speaks against this answer."
+    )
 
 
 class PlannedRow(BaseModel):
@@ -135,9 +138,16 @@ def names_place(obs: FieldObservation, words: Sequence[str]) -> bool:
     return any(_plain_words(word) <= printed for word in words if word.strip())
 
 
+_CLEARLY_READ = 0.9  # a house number read less surely may be a misread one
+
+
 def _same_place(left: str, right: str) -> bool:
     a, b = ("".join(sorted_words(t)) for t in (left, right))
     return bool(a and b) and SequenceMatcher(None, a, b).ratio() >= _SAME_ADDRESS
+
+
+def _one_dash(house: str) -> str:
+    return house.replace("-", "/")
 
 
 def _house_and_pins(texts: Sequence[str]) -> tuple[set[str], set[str]]:
@@ -233,7 +243,26 @@ def group_address_blocks(
         whole = [t for t in lines if len(sorted_words(t)) >= _ADDRESS_WORDS]
         if not whole and len({observations[i].column_key for i in indexes}) < 2:
             continue
-        if not lines or any(_same_place(line, k) for line in lines for k in known):
+        clear_houses, _ = _house_and_pins(
+            [
+                observations[i].text
+                for i in indexes
+                if is_address(observations[i])
+                and (observations[i].model_confidence or 0.0) >= _CLEARLY_READ
+            ]
+        )
+        main_houses, _ = _house_and_pins(known)
+        # Two homes in one street share its name, not the house number.
+        other_house = (
+            template.asked
+            and bool(clear_houses and main_houses)
+            and not {_one_dash(h) for h in clear_houses}
+            & {_one_dash(h) for h in main_houses}
+        )
+        if not lines or (
+            not other_house
+            and any(_same_place(line, k) for line in lines for k in known)
+        ):
             continue
         # Same house number and PIN: the same home, however the street was read.
         pin_texts = [

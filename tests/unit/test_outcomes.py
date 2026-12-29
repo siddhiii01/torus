@@ -91,12 +91,21 @@ def test_text_on_an_unexpected_page_type_is_used_only_to_fill_a_gap(
     assert [t.value for t in result.unmatched] == ["K1234567"]
 
     form = SavedPage(
-        index=1, page_type="application_form", texts=[_text("Passport No", "K12")]
+        index=1,
+        page_type="application_form",
+        texts=[_text("Passport No", "K7654321")],
     )
     both = rebuild(_saved(other, form), template, config_hash="c")
     value = both.rows[0]["passport"]
-    # Even a reading that fails its check wins over an unexpected page.
-    assert value.value == "K12" and "K1234567" in (value.reason or "")
+    assert value.value == "K7654321" and "K1234567" in (value.reason or "")
+
+    # A passport number has one fixed form: a reading that fails it is only noted.
+    damaged = form.model_copy(update={"texts": [_text("Passport No", "K12")]})
+    value = rebuild(_saved(other, damaged), template, config_hash="c").rows[0][
+        "passport"
+    ]
+    assert value.value == "K1234567" and "K12" in (value.reason or "")
+    assert value.status is FieldStatus.NEEDS_REVIEW
 
 
 def test_an_address_on_an_unexpected_page_adds_no_row(template: TemplateConfig) -> None:

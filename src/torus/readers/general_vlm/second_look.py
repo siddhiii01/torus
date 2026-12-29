@@ -34,7 +34,9 @@ READ_RULES: dict[str, str] = {
     "indian_pin": "an Indian PIN code: digits only, normally 6, the first not 0",
     "date": (
         "a date: normally day, month, year; the day is 1 to 31 and the month 1 to 12 "
-        "or a month name; the year may have 2 or 4 digits"
+        "or a month name; the year may have 2 or 4 digits. In a row of boxes it is "
+        "often 8 digits, DDMMYYYY: read each box by itself, also the first digit of "
+        "the day and of the month"
     ),
     "pan": (
         "a PAN: normally 10 characters, 5 capital letters, then 4 digits, then 1 "
@@ -49,13 +51,14 @@ READ_RULES: dict[str, str] = {
         "cards have a longer number with letters, digits and slashes"
     ),
     "driving_licence": (
-        "a driving licence number: 2 capital letters for the state, then digits; "
+        "a driving licence number: 2 capital letters for the state, then only digits "
+        "(the 2 after the letters are digits too, not H, I or O); "
         "spaces, hyphens or slashes may be written between the parts"
     ),
     "passport": "a passport number: normally 1 capital letter and then 7 digits",
     "ration_card": (
         "a ration card number: 5 to 20 letters and digits; each state has its own "
-        "pattern"
+        "pattern, for example 12/A/1234567 or 3 letters and 12 digits; copy slashes"
     ),
     "cin": "a company number (CIN): normally 21 capital letters and digits",
     "ifsc": (
@@ -72,8 +75,10 @@ READ_RULES: dict[str, str] = {
         "names have many honest spellings, so copy the letters that are there"
     ),
     "gender": (
-        "a gender: a ticked or written choice such as M, F, Male or Female; for tick "
-        "boxes return the text printed beside the ticked box"
+        "a gender, written or ticked. For tick boxes the tick is the answer: look at "
+        "each box separately and return only the text that belongs to the box with a "
+        "mark in or across it. Boxes usually stand to the left of their text. With no "
+        "marked box found is empty"
     ),
     "indian_state": "the name or short form of an Indian state or union territory",
     "place_name": "the name of a city, town, village or district, in letters",

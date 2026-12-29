@@ -13,15 +13,25 @@ description: >
 
 # Sections about someone or somewhere other than the applicant.
 one_person: true
-secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference]
+secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference, family member, witness]
+# "Mr." beside a ticked F: one of the two was misread.
+title_check:
+  field: gender
+  labels: [Title, Salutation]
+  titles: {Mr: Male, Shri: Male, Sri: Male, Mrs: Female, Ms: Female, Miss: Female, Smt: Female, Kumari: Female}
 # A clearly read address block under these headings gets its own row.
 address_row_sections: [office]
+# An address under one of these labels is the workplace's, whatever its heading was
+# read as. Only in a file that also has a home address, so a firm's own form is safe.
+workplace_labels: [Company Name, Name of Company, Name of the Company, Employer Name, Name of Employer, Name of the Employer, Organisation Name, Name of Organisation]
 main_address_words: [residence, residential, permanent, home]
 # An identity card's own address gets a row when it is a different address.
 address_row_page_types: [id_card]
 address_type_codes: {main: H, office: W}
 # Whole values that are form wording, not an answer.
-never_answers: ["Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match"]
+never_answers: ["Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)",
+  # printed words for a role, never a name
+  "Borrower", "Borrower(s)", "Borrowers", "The Borrower", "The Borrower(s)", "Co-borrower", "Applicant", "Co-applicant", "Guarantor"]
 # Lists and printed terms: anything read there is only noted for review.
 review_only_page_types: [checklist, brochure_terms]
 other_source_text: Other page
@@ -45,14 +55,15 @@ found_labels:
   mobile_no: Contact no
   landline_no: Landline no
   email_id: Email
-  savings_account_no: Savings account
-  dl_no: DL
+  savings_account_no: Passbook
+  dl_no: DL no
   aadhaar_no: Aadhaar card
   pan: Pan card
   passport: Passport
   voter_id: Voter id
   ration_card: Ration card
   dob: Dob
+door_number_first: [address_line1, address_line2]
 repeat_on_address_rows: [customer_name, person_name, gender]
 
 row_key:
@@ -121,7 +132,12 @@ fields:
   - key: bank_lan
     excel_header: "Bank Lan"
     excel_col: 1
-    description: "Bank loan account number (LAN) for this pack."
+    description: |-
+      MEANING: The bank's loan account number (LAN) of this file. One number identifies the whole file.
+      HOW IT IS FILLED: By rule, from the name of the PDF file. It is not read from a page.
+      NOT: The savings account number, card number, application number or customer ID printed inside the document.
+      FORMAT: Digits only, 8 to 19 of them.
+      IF MISSING: When the file name is not such a number, leave it empty for a person.
     type: text
     charset: alphanumeric
     validators: []
@@ -136,7 +152,11 @@ fields:
   - key: system_lan
     excel_header: "SYSTEM_LAN"
     excel_col: 2
-    description: "System loan account number for this pack."
+    description: |-
+      MEANING: The loan account number that the company's own system gave to this loan. It is a different number from the Bank Lan.
+      HOW IT IS FILLED: By the team, from their system. It is not in the document.
+      NOT: Any account, application or reference number read on a page.
+      IF MISSING: Always leave it empty.
     type: text
     charset: alphanumeric
     validators: []
@@ -149,7 +169,11 @@ fields:
   - key: trust_name
     excel_header: "TRUST_NAME"
     excel_col: 3
-    description: "Trust or entity name associated with the account."
+    description: |-
+      MEANING: The trust or asset reconstruction company (ARC) that now holds this loan.
+      HOW IT IS FILLED: By the team, from their portfolio list. It is not in the document.
+      NOT: The bank that gave the loan, the customer's employer or firm, or any other company name on a page.
+      IF MISSING: Always leave it empty.
     type: name
     charset: letters
     validators: []
@@ -162,7 +186,11 @@ fields:
   - key: existing_lan_no
     excel_header: "EXISTING_LAN_No"
     excel_col: 4
-    description: "Existing LAN number if the account was migrated."
+    description: |-
+      MEANING: The loan account number this loan already had before it was moved to the present system.
+      HOW IT IS FILLED: By the team, from their records. It is not taken from the document.
+      NOT: A number written beside "existing loan" or "existing account" on a form: that may be another loan.
+      IF MISSING: Always leave it empty.
     type: text
     charset: alphanumeric
     validators: []
@@ -175,7 +203,12 @@ fields:
   - key: bank_lan_dup
     excel_header: "Bank Lan"
     excel_col: 5
-    description: "Duplicate Bank Lan column (mirrors bank_lan)."
+    description: |-
+      MEANING: The same Bank Lan again. The client's sheet has this column twice, and both hold the same number.
+      HOW IT IS FILLED: By rule, from the name of the PDF file, exactly like the first Bank Lan column.
+      NOT: A second or different account number.
+      FORMAT: Digits only, 8 to 19 of them.
+      IF MISSING: Empty whenever the first Bank Lan column is empty.
     type: text
     charset: alphanumeric
     validators: []
@@ -191,11 +224,18 @@ fields:
   - key: customer_name
     excel_header: "CUSTOMER_NAME"
     excel_col: 6
-    description: "Primary customer name for this person."
+    description: |-
+      MEANING: The main customer of this loan account: the person or firm to whom the loan was given. It is the same on every row of the file, also on the row of a co-applicant or guarantor.
+      WHERE TO LOOK: The applicant's name on the application form first; then sanction letter, promissory note and loan agreement.
+      HOW TO CHOOSE: Take the full name of the main applicant. If the loan was given to a firm, take the firm's name. When one name is spelt in several ways, prefer the spelling that is typed or that several pages share.
+      NOT: The bank or branch a letter is addressed to ("To"), a place, or a printed role such as "Borrower". Also not father, mother, spouse, nominee, reference, guarantor, co-applicant, employer, bank officer, sales agent or witness.
+      FORMAT: The name as written, in letters, without Mr, Mrs or M/s when these are printed apart from the name.
+      IF MISSING: Choose none. Never build a name from an e-mail address or a signature.
     type: name
     charset: letters
     validators: [plain_name]
-    look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
+    witness_page_types: [approval_memo]
+    look_in: [approval_memo, application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -206,6 +246,8 @@ fields:
       - "Applicant Name"
       - "Applicant's name"
       - "Name as desired on the card"
+      - "Name of the Account"
+      - "Name of proprietor/partners"
       - "First Name"
       - "Middle Name"
       - "Last Name"
@@ -214,11 +256,18 @@ fields:
   - key: person_name
     excel_header: "Name (Borrwer,Co-applicant,Gurantor)"
     excel_col: 7
-    description: "Name of the borrower, co-applicant, or guarantor on this row."
+    description: |-
+      MEANING: The full name of the one person (or firm) this row is about: the borrower, a co-applicant or a guarantor. On the main borrower's row it is normally the same as the customer name; on other rows it is different.
+      WHERE TO LOOK: The application form, that person's own identity card, then sanction letter, promissory note, loan agreement or guarantee.
+      HOW TO CHOOSE: Use the name in the same section as this person's other details. First, middle and last name may stand in separate boxes: together they are one name. When one name is spelt in several ways, prefer the spelling that is typed or that several pages share.
+      NOT: A printed role such as "Borrower(s)" or an unreadable signature. Also not father, mother, spouse, nominee, reference, employer, bank officer or witness, unless that person is also the borrower, co-applicant or guarantor of this row.
+      FORMAT: The name as written, in letters.
+      IF MISSING: Choose none.
     type: name
     charset: letters
     validators: [plain_name]
-    look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    witness_page_types: [approval_memo]
+    look_in: [approval_memo, application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
     cardinality: per_person
     critical: true
     match: normalised
@@ -229,6 +278,8 @@ fields:
       - "Applicant Name"
       - "Applicant's name"
       - "Name as desired on the card"
+      - "Name of proprietor/partners"
+      - "Name of the Account"
       - "First Name"
       - "Middle Name"
       - "Last Name"
@@ -237,7 +288,11 @@ fields:
   - key: id
     excel_header: "ID"
     excel_col: 8
-    description: "Internal person or row identifier."
+    description: |-
+      MEANING: The company's internal number for this person or row.
+      HOW IT IS FILLED: By the team, from their system. It is not in the document.
+      NOT: The application number, reference number, or a PAN, Aadhaar or voter number.
+      IF MISSING: Always leave it empty.
     type: text
     charset: alphanumeric
     validators: []
@@ -255,7 +310,11 @@ fields:
   - key: constitution
     excel_header: "Constitution ( Individual,Prop Firm, Partnership Firm, LLP,Corporate"
     excel_col: 9
-    description: "Legal constitution of the customer (individual, firm, LLP, corporate, etc.)."
+    description: |-
+      MEANING: The legal form of the customer: Individual, Proprietorship Firm, Partnership Firm, LLP or Corporate (company). "Individual" is a private person.
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The kind of business (see Business Type) or the person's role in the loan (see Customer Type).
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -274,7 +333,11 @@ fields:
   - key: customer_type
     excel_header: "Customer Type ( Coapplicant/Borrower /Partner/Promoter  Guarantor/ Co Gur"
     excel_col: 10
-    description: "Role of this person relative to the account (borrower, co-applicant, guarantor, etc.)."
+    description: |-
+      MEANING: The role of this row's person in the loan: Borrower (took the loan), Co-applicant (took it together with the borrower), Partner or Promoter (owner in the borrowing firm), Guarantor or Co-guarantor (promised to pay if the borrower does not).
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The person's job title, such as manager or director.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -291,7 +354,11 @@ fields:
   - key: tcmbr_code
     excel_header: "TCMBR CODE"
     excel_col: 11
-    description: "Internal TCMBR code for this person."
+    description: |-
+      MEANING: The company's short code for the person's role in the loan, for example P for the main borrower and G for a guarantor.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: Any code or single letter read on a page.
+      IF MISSING: Always leave it empty.
     type: text
     charset: alphanumeric
     validators: []
@@ -304,10 +371,17 @@ fields:
   - key: gender
     excel_header: "Gender"
     excel_col: 12
-    description: "Gender of this person."
+    description: |-
+      MEANING: The gender of the person on this row.
+      WHERE TO LOOK: "Gender" or "Sex" on the application form or on that person's own identity card.
+      HOW TO CHOOSE: Take the ticked or written option in this person's own section.
+      NOT: The gender of a spouse, nominee, add-on card holder or other person. Do not guess it from the name, the photo or a title such as Mr or Mrs. A list of both words, as on a table for several people, or a line that only shows all printed options, with none ticked, is not an answer.
+      FORMAT: Male or Female; M and F mean the same.
+      IF MISSING: Choose none.
     type: enum
     charset: letters
     validators: [gender]
+    tick_choices: [M, F]
     look_in: [application_form, form_continuation, id_card]
     cardinality: per_person
     critical: true
@@ -316,11 +390,18 @@ fields:
     output: {value_map: {m: Male, male: Male, f: Female, female: Female}}
     pdf_labels:
       - "Gender"
+      - "Sex"
 
   - key: address_line1
     excel_header: "Address_LINE1"
     excel_col: 13
-    description: "First line of the address on this row."
+    description: |-
+      MEANING: The first part of the address on this row: the door, flat, plot or house number, with the building name if there is one.
+      WHERE TO LOOK: The address block this row is about: the home address on the main row, the office address on an office row, or the address on the identity card on that card's row.
+      HOW TO CHOOSE: All parts of one row must come from the same address block. For the home address prefer the residence or current address on the application form.
+      NOT: The bank's or branch's address, a reference person's address, or a mix of two addresses. Not the city, state or PIN code when they have their own box.
+      FORMAT: As written, including slashes and hyphens, for example the pattern 12/3-A. When the whole address is written as one text, take only the number at its beginning (with the building name); the street goes to line 2 and the area to line 3.
+      IF MISSING: Choose none.
     type: address
     charset: any
     validators: [address_text]
@@ -343,7 +424,13 @@ fields:
   - key: address_line2
     excel_header: "Address_LINE2"
     excel_col: 14
-    description: "Second line of the address on this row."
+    description: |-
+      MEANING: The second part of the same address: normally the street, road, cross or lane.
+      WHERE TO LOOK: In the same address block as line 1 of this row: "Address 2", "Street Name", or the text that follows the door number. It may stand in a box called "Address 1" or "Address 3".
+      HOW TO CHOOSE: Continue where line 1 stops. If there is no street, use the next part of the address.
+      NOT: Text from another address block, a repeat of line 1, or the city, state or PIN code.
+      FORMAT: As written. Do not correct the spelling of street names.
+      IF MISSING: Choose none. A short address may have no second line.
     type: address
     charset: any
     validators: [address_text]
@@ -362,7 +449,13 @@ fields:
   - key: address_line3
     excel_header: "Address_LINE3"
     excel_col: 15
-    description: "Third line of the address on this row."
+    description: |-
+      MEANING: The third part of the same address: normally the area, locality or village, or a landmark such as "near ..." or "opposite ...".
+      WHERE TO LOOK: In the same address block as lines 1 and 2: "Address 3", "Locality", "Area", "Village" or "Landmark", also in an Indian language. A box called "Place" counts only when it belongs to this person's address, not beside a signature or date.
+      HOW TO CHOOSE: Continue where line 2 stops. If one answer only repeats the city and another gives an area or a landmark, take the area or landmark.
+      NOT: The city, state or PIN code: they have their own columns. Not a repeat of line 1 or 2, and not text from another address.
+      FORMAT: As written.
+      IF MISSING: Choose none. Many addresses have only two lines.
     type: address
     charset: any
     validators: [address_text]
@@ -380,7 +473,13 @@ fields:
   - key: address_state
     excel_header: "Address_STATE"
     excel_col: 16
-    description: "State of the address on this row."
+    description: |-
+      MEANING: The Indian state or union territory of the address on this row.
+      WHERE TO LOOK: "State" in the same address block as this row's address lines.
+      HOW TO CHOOSE: Take the state written for this address.
+      NOT: The state of another address, of the bank branch or of the issuing office. Not "state" in the sense of condition, and not a city or district.
+      FORMAT: The name or its usual short form, for example TN for Tamil Nadu.
+      IF MISSING: Choose none. Do not work it out from the city.
     type: text
     charset: letters
     validators: [indian_state]
@@ -389,17 +488,25 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    output: {value_map: {w b: West Bengal, wb: West Bengal, westbengal: West Bengal, t n: Tamil Nadu, tn: Tamil Nadu, a p: Andhra Pradesh, ap: Andhra Pradesh, u p: Uttar Pradesh, up: Uttar Pradesh, m p: Madhya Pradesh, mp: Madhya Pradesh}}
     pdf_labels:
       - "State"
 
   - key: address_city
     excel_header: "Address_City"
     excel_col: 17
-    description: "City of the address on this row."
+    description: |-
+      MEANING: The city, town or village of the address on this row.
+      WHERE TO LOOK: "City", "Town", "Place" or "District" in the same address block as this row's address lines, or the place name just before the PIN code. An address written as one text, on a card or a bill, holds it too.
+      HOW TO CHOOSE: Take the city of this address. If an area and a city are both written, take the city; the area belongs in address line 3.
+      NOT: The city of the bank branch, the place of signing, the place of birth, the office city on a home row, or a state.
+      FORMAT: Letters only, as written, without the PIN code.
+      IF MISSING: Choose none.
     type: text
     charset: letters
     validators: [place_name]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_also_on: [bank_statement]
     cardinality: per_address
     critical: false
     match: normalised
@@ -411,12 +518,19 @@ fields:
   - key: address_pincode
     excel_header: "Address_PINCode"
     excel_col: 18
-    description: "Six-digit postal PIN for the address on this row."
+    description: |-
+      MEANING: The postal PIN code of the address on this row.
+      WHERE TO LOOK: "PIN", "PIN Code" or "Pincode" in the same address block as this row's address lines, or the six digits at the end of an address written as one text, on a form, a card or a bill in this person's name.
+      HOW TO CHOOSE: First make sure it belongs to this row's address. Then, if several readings of that same place differ, prefer one with exactly six digits that was read the same more than once.
+      NOT: The PIN of the office on a home row, or of the bank, a reference or an earlier address. Not a card PIN, phone number or part of an account number.
+      FORMAT: Exactly 6 digits, the first not 0. It may be written with a gap after the third digit.
+      IF MISSING: Choose none. Never work it out from the city.
     type: pin
     charset: digits
     length: 6
     validators: [indian_pin]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_also_on: [bank_statement]
     cardinality: per_address
     critical: true
     match: normalised
@@ -429,7 +543,12 @@ fields:
   - key: address_type
     excel_header: "Type Of Address (Residence/Office/Workplace)"
     excel_col: 19
-    description: "Address type code used in row alignment (residence, office, workplace, etc.)."
+    description: |-
+      MEANING: A short code for the kind of address on this row. H is the home address; H1, H2 and H3 are used when one person has several home addresses; W is the office or workplace.
+      HOW IT IS FILLED: By rule, from the section the address was found in. It is not read as a word on a page.
+      NOT: The full address, or the ticked choice "send letters to office / residence".
+      FORMAT: H, H1, H2, H3 or W.
+      IF MISSING: Empty when the row has no address.
     type: enum
     charset: alphanumeric
     validators: []
@@ -444,7 +563,11 @@ fields:
   - key: address_source
     excel_header: "Address source"
     excel_col: 20
-    description: "Document source of this address; part of the row alignment key."
+    description: |-
+      MEANING: The document from which this row's address was taken, for example Application form, Voter id, Ration card, Aadhaar card, DL, Agreement or DPN.
+      HOW IT IS FILLED: By rule, from the kind of page the address was found on. It is not read as a word on a page.
+      NOT: The address itself, or a list of documents the customer promised to hand in.
+      IF MISSING: Empty when the row has no address.
     type: enum
     charset: any
     validators: []
@@ -459,17 +582,25 @@ fields:
   - key: mobile_no
     excel_header: "Mobile No"
     excel_col: 21
-    description: "Primary ten-digit mobile number of this person."
+    description: |-
+      MEANING: The main mobile number of the person on this row.
+      WHERE TO LOOK: "Mobile", "Mobile No", "Cell No" or "Contact No" in the applicant's contact details, also in an Indian language; then verification reports and loan papers. On a mobile bill in this person's name it is the number the bill is for. It may also be handwritten on a page without any label.
+      HOW TO CHOOSE: Prefer the number in this person's own contact details. A mobile number written in the office section is still this person's own. If two different valid numbers belong to this person, the first goes here and the others go to Mobile No 1 to 4.
+      NOT: The mobile number of a spouse, reference, nominee, guarantor (on the borrower's row), sales agent, bank officer or customer-care line. Not a landline.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9. A leading +91 or 0 is not part of the number.
+      IF MISSING: Choose none.
     type: phone_in
     charset: digits
     length: 10
     validators: [indian_mobile]
     look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
+    ask_also_on: [bank_statement]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
     value_pattern: "[6-9][0-9]{9}"
+    own_sections: [office]
     overflow_into: [mobile_no_1, mobile_no_2, mobile_no_3, mobile_no_4]
     pdf_labels:
       - "Mobile"
@@ -477,11 +608,18 @@ fields:
       - "Mobile No"
       - "Mobile Number"
       - "Cell No"
+      - "Contact No"
 
   - key: mobile_no_1
     excel_header: "Mobile No 1"
     excel_col: 22
-    description: "Additional mobile number 1 for this person."
+    description: |-
+      MEANING: A second mobile number of the same person, different from Mobile No.
+      WHERE TO LOOK: "Mobile 1", "Alternate Mobile No", or another mobile number in this person's own details.
+      HOW TO CHOOSE: Use it only for a number that is really different. The same number read with one or two different digits is a misreading, not a second number.
+      NOT: A repeat of Mobile No, a landline, or a number of a spouse, reference, agent or bank.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9.
+      IF MISSING: Choose none. Most people have only one number.
     type: phone_in
     charset: digits
     length: 10
@@ -500,7 +638,13 @@ fields:
   - key: mobile_no_2
     excel_header: "Mobile No 2"
     excel_col: 23
-    description: "Additional mobile number 2 for this person."
+    description: |-
+      MEANING: A third mobile number of the same person, different from Mobile No and Mobile No 1.
+      WHERE TO LOOK: "Mobile 2", or a further mobile number in this person's own details.
+      HOW TO CHOOSE: Use it only when the earlier mobile columns are filled and this number is really different from them.
+      NOT: A repeat or misreading of an earlier number, a landline, or another person's number.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9.
+      IF MISSING: Choose none. This is the normal case.
     type: phone_in
     charset: digits
     length: 10
@@ -517,7 +661,13 @@ fields:
   - key: mobile_no_3
     excel_header: "Mobile No 3"
     excel_col: 24
-    description: "Additional mobile number 3 for this person."
+    description: |-
+      MEANING: A fourth mobile number of the same person, different from all earlier mobile columns.
+      WHERE TO LOOK: "Mobile 3", or a further mobile number in this person's own details.
+      HOW TO CHOOSE: Use it only when Mobile No, Mobile No 1 and Mobile No 2 are filled and this number is really different from them.
+      NOT: A repeat or misreading of an earlier number, a landline, or another person's number.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9.
+      IF MISSING: Choose none. This is the normal case.
     type: phone_in
     charset: digits
     length: 10
@@ -534,7 +684,13 @@ fields:
   - key: mobile_no_4
     excel_header: "Mobile No 4"
     excel_col: 25
-    description: "Additional mobile number 4 for this person."
+    description: |-
+      MEANING: A fifth mobile number of the same person, different from all earlier mobile columns.
+      WHERE TO LOOK: "Mobile 4", or a further mobile number in this person's own details.
+      HOW TO CHOOSE: Use it only when Mobile No and Mobile No 1 to 3 are filled and this number is really different from them.
+      NOT: A repeat or misreading of an earlier number, a landline, or another person's number.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9.
+      IF MISSING: Choose none. This is the normal case.
     type: phone_in
     charset: digits
     length: 10
@@ -551,7 +707,13 @@ fields:
   - key: random_contact_no
     excel_header: "Randam Contact No"
     excel_col: 26
-    description: "Alternate or random contact number for this person."
+    description: |-
+      MEANING: One more number on which this person can be reached, given as an "other", "additional" or "alternate" contact and not as their own main mobile.
+      WHERE TO LOOK: "Alternate Contact No", "Other Contact No" or "Additional Contact No" in this person's details.
+      HOW TO CHOOSE: Use it only when the label says it is an additional contact and the number is in no mobile column.
+      NOT: A number already used in a mobile column, a landline, the bank's or agent's number, or any number whose owner is unclear.
+      FORMAT: 10 digits, the first being 6, 7, 8 or 9.
+      IF MISSING: Choose none. It is rarely filled.
     type: phone_in
     charset: digits
     length: 10
@@ -570,7 +732,13 @@ fields:
   - key: email_id
     excel_header: "Email Id"
     excel_col: 27
-    description: "Email address of this person."
+    description: |-
+      MEANING: The e-mail address of the person on this row.
+      WHERE TO LOOK: Any e-mail box in the applicant's own details, such as "E-mail", "Preferred e-mail ID" or "Office e-mail address", also in a verification report.
+      HOW TO CHOOSE: Take the address that belongs to this person. If two different addresses are both theirs, neither is preferred: a person must decide.
+      NOT: An address of the bank, a telephone company, customer care, an agent or another person; a website address. An address printed on a bill or brochure is the company's, not the customer's.
+      FORMAT: One @, then a domain with at least one dot, and no spaces.
+      IF MISSING: Choose none. Never complete a half-written address.
     type: email
     charset: any
     validators: [email]
@@ -589,7 +757,13 @@ fields:
   - key: std_code
     excel_header: "STDCode"
     excel_col: 28
-    description: "STD / area code for the landline number."
+    description: |-
+      MEANING: The area code (STD code) of the landline number on this row.
+      WHERE TO LOOK: "STD Code", or the short number written before the landline, often in its own boxes, in brackets or followed by a hyphen.
+      HOW TO CHOOSE: It must belong to the same landline as this row's Landline No.
+      NOT: The country code 91, a PIN code, a phone extension, or the code of the office number on a home row.
+      FORMAT: 2 to 4 digits, often with a 0 before them.
+      IF MISSING: Choose none.
     type: text
     charset: digits
     validators: [std_code]
@@ -604,11 +778,20 @@ fields:
   - key: landline_no
     excel_header: "LandlineNo"
     excel_col: 29
-    description: "Landline number of this person (without STD code)."
+    description: |-
+      MEANING: The fixed-line telephone number that belongs to the address on this row: the home telephone on a home row, the office telephone on an office row.
+      WHERE TO LOOK: "Tel. No.", "Residence phone", "Fixed line" or "Landline No" in the applicant's contact details, next to this row's address. On a telephone bill in this person's name for this address it is the number the bill is for.
+      HOW TO CHOOSE: Prefer the number in the contact details of this row's address. If the same number is also read on another page, that is strong support. A number from another part of the form, with no clear owner, comes last.
+      NOT: A mobile number, fax number or extension; the office number on a home row; a number of a reference, agent, bank branch or customer care.
+      FORMAT: 6 to 8 digits without the area code. The area code goes to STDCode.
+      IF MISSING: Choose none.
     type: phone_in
     charset: digits
     validators: [indian_landline]
+    area_code_into: std_code
+    area_code_city: address_city
     look_in: [application_form, form_continuation, verification_report]
+    ask_also_on: [bank_statement]  # telephone bills are typed so
     cardinality: per_address
     critical: false
     match: normalised
@@ -627,7 +810,13 @@ fields:
   - key: cin
     excel_header: "CIN "
     excel_col: 30
-    description: "Corporate Identification Number when the customer is a company."
+    description: |-
+      MEANING: The Corporate Identification Number that the Indian company register gives to a registered company. Only a customer that is a company has one.
+      WHERE TO LOOK: "CIN" or "Corporate Identity Number" beside the borrowing company's own name.
+      HOW TO CHOOSE: Take it only when the customer of this file is that company.
+      NOT: The CIN of the bank or lender, which is often printed in small type at the foot of its papers. Not a PAN, GST or registration number of a shop or firm.
+      FORMAT: 21 characters: L or U, 5 digits, 2 letters for the state, 4 digits for the year, 3 letters, 6 digits.
+      IF MISSING: Choose none. For a private person it is always empty.
     type: text
     charset: alphanumeric
     validators: [cin]
@@ -646,15 +835,24 @@ fields:
   - key: savings_account_no
     excel_header: "Savings Account No"
     excel_col: 31
-    description: "Savings bank account number linked to this person."
+    description: |-
+      MEANING: The number of the savings bank account that belongs to the person on this row.
+      WHERE TO LOOK: "Savings Account No", "SB Account No" or "Account No." in the bank details of the form, on a passbook, or in loan papers that name the savings account. It may be handwritten beside "SB" or "SB A/c" at the top of a form.
+      HOW TO CHOOSE: The page must show that it is a savings account and that it is this person's. A bare "Account No." counts only among this person's bank details.
+      NOT: The loan account number, credit card number, current or cash-credit account, the account or customer number on a telephone, electricity or card bill, application number, customer ID or IFSC code.
+      FORMAT: Digits only, normally 9 to 18. Older accounts may be as short as 5.
+      IF MISSING: Choose none.
     type: account
     charset: digits
     validators: [account_number]
     look_in: [application_form, form_continuation, other, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: [""]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
+    expected_pages_only: true
+    min_digits: 5
     pdf_labels:
       - "Account No."
       - "Savings"
@@ -664,7 +862,11 @@ fields:
   - key: source_of_savings_acc_no
     excel_header: "Source of Savings acc No."
     excel_col: 32
-    description: "Document source cited for the savings account number."
+    description: |-
+      MEANING: The document in which the savings account number was found, for example Passbook or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the savings account number. It is not read as a word on a page.
+      NOT: The bank's name or the account number itself.
+      IF MISSING: Empty whenever there is no savings account number.
     type: text
     charset: any
     validators: []
@@ -679,7 +881,13 @@ fields:
   - key: dl_no
     excel_header: "DLNo"
     excel_col: 33
-    description: "Driving licence number of this person."
+    description: |-
+      MEANING: The driving licence number of the person on this row.
+      WHERE TO LOOK: The driving licence itself first; then "Driving Licence No" or "DL No" on the application form.
+      HOW TO CHOOSE: The licence must be in this person's name. The number on the card is safer than a handwritten copy of it.
+      NOT: A vehicle registration number, a trade or shop licence number, a badge number, or an issue or expiry date.
+      FORMAT: Normally 2 letters for the state and then 13 digits; older licences differ. Spaces, hyphens and slashes may appear.
+      IF MISSING: Choose none. The word "Driving Licence" without a number is not an answer.
     type: text
     charset: alphanumeric
     validators: [driving_licence]
@@ -698,7 +906,11 @@ fields:
   - key: source_of_dl_kyc_id
     excel_header: "Source of DL Kyc ID"
     excel_col: 34
-    description: "Document source cited for the driving licence KYC id."
+    description: |-
+      MEANING: The document in which the driving licence number was found, for example DL (the licence itself) or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the number. It is not read as a word on a page.
+      NOT: The licence number or the office that issued it.
+      IF MISSING: Empty whenever there is no driving licence number.
     type: text
     charset: any
     validators: []
@@ -713,7 +925,13 @@ fields:
   - key: aadhaar_no
     excel_header: "AadhaarNo"
     excel_col: 35
-    description: "Twelve-digit Aadhaar number of this person."
+    description: |-
+      MEANING: The Aadhaar number (UID) of the person on this row.
+      WHERE TO LOOK: The Aadhaar card or letter first; then "Aadhaar No" or "UID No" on the application form.
+      HOW TO CHOOSE: The card must be in this person's name. The number on the card is safer than a handwritten copy of it.
+      NOT: The enrolment number (longer, with slashes), the 16-digit virtual ID (VID), or the Aadhaar number of a family member.
+      FORMAT: 12 digits, often in groups of four; the first is not 0 or 1. Hidden digits may be printed as X.
+      IF MISSING: Choose none.
     type: aadhaar
     charset: digits
     length: 12
@@ -731,7 +949,11 @@ fields:
   - key: source_of_aadhaar_kyc_id
     excel_header: "Source of Aadhaar Kyc ID"
     excel_col: 36
-    description: "Document source cited for the Aadhaar KYC id."
+    description: |-
+      MEANING: The document in which the Aadhaar number was found, for example Aadhaar card or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the number. It is not read as a word on a page.
+      NOT: The Aadhaar number itself.
+      IF MISSING: Empty whenever there is no Aadhaar number.
     type: text
     charset: any
     validators: []
@@ -746,11 +968,18 @@ fields:
   - key: pan
     excel_header: "PAN"
     excel_col: 37
-    description: "Permanent Account Number (PAN) of this person."
+    description: |-
+      MEANING: The Permanent Account Number (PAN), the Indian income-tax number, of the person or firm on this row.
+      WHERE TO LOOK: The PAN card first; then "PAN No." or "Permanent Account Number" on the application form.
+      HOW TO CHOOSE: The card must be in this person's name. The number on the card is safer than a handwritten copy of it.
+      NOT: The PAN of the employer, bank, spouse or guarantor (on the borrower's row). "Form 60" is the paper for people without a PAN; it is not a PAN.
+      FORMAT: 10 characters: 5 letters, 4 digits, 1 letter.
+      IF MISSING: Choose none. If words such as "Applied for" are written in place of a number, choose those words so that a person sees them.
     type: pan
     charset: alphanumeric
     length: 10
     validators: [pan]
+    must_pass_checks: true
     look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
@@ -768,7 +997,11 @@ fields:
   - key: source_of_pan_kyc_id
     excel_header: "Source of Pan Kyc ID"
     excel_col: 38
-    description: "Document source cited for the PAN KYC id."
+    description: |-
+      MEANING: The document in which the PAN was found, for example Pan card or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the PAN. It is not read as a word on a page.
+      NOT: The PAN itself.
+      IF MISSING: Empty whenever there is no PAN.
     type: text
     charset: any
     validators: []
@@ -783,10 +1016,17 @@ fields:
   - key: passport
     excel_header: "Passport"
     excel_col: 39
-    description: "Passport number of this person."
+    description: |-
+      MEANING: The passport number of the person on this row.
+      WHERE TO LOOK: The passport's photo page first; then "Passport No" on the application form.
+      HOW TO CHOOSE: The passport must be in this person's name. The number on the passport is safer than a handwritten copy of it.
+      NOT: The file number on the last page, a visa number, an issue or expiry date, or the word "passport" in "passport-size photograph".
+      FORMAT: 1 letter and then 7 digits.
+      IF MISSING: Choose none.
     type: text
     charset: alphanumeric
     validators: [passport]
+    must_pass_checks: true
     look_in: [id_card, application_form, form_continuation]
     cardinality: per_person
     critical: true
@@ -800,7 +1040,11 @@ fields:
   - key: source_of_passport_kyc_id
     excel_header: "Source of Passport Kyc ID"
     excel_col: 40
-    description: "Document source cited for the passport KYC id."
+    description: |-
+      MEANING: The document in which the passport number was found, for example Passport or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the number. It is not read as a word on a page.
+      NOT: The passport number or the place of issue.
+      IF MISSING: Empty whenever there is no passport number.
     type: text
     charset: any
     validators: []
@@ -815,7 +1059,13 @@ fields:
   - key: voter_id
     excel_header: "VoterId"
     excel_col: 41
-    description: "Voter ID (EPIC) number of this person."
+    description: |-
+      MEANING: The voter identity card number (EPIC number) of the person on this row.
+      WHERE TO LOOK: The Election Commission identity card first; then "Voter ID No" or "EPIC No" on the application form.
+      HOW TO CHOOSE: The card must be in this person's name. The number on the card is safer than a handwritten copy of it.
+      NOT: The polling-station, constituency, part or serial number on the same card, or the card of a family member.
+      FORMAT: 3 letters and then 7 digits. Older cards have two letters and groups of digits between slashes.
+      IF MISSING: Choose none. The word "Voter ID" without a number is not an answer.
     type: epic
     charset: alphanumeric
     validators: [epic]
@@ -825,7 +1075,7 @@ fields:
     match: normalised
     passthrough: false
     needs_digit: true
-    value_pattern: "[A-Z]{3}[0-9]{7}"
+    value_pattern: "[A-Z]{3}[0-9]{7}|[A-Z]{2}/[0-9]{1,3}/[0-9]{1,3}/[0-9]{5,7}"
     value_pattern_any_label: true
     pdf_labels:
       - "Voter ID"
@@ -837,7 +1087,11 @@ fields:
   - key: source_of_voterid_kyc_id
     excel_header: "Source of Voterid Kyc ID"
     excel_col: 42
-    description: "Document source cited for the voter ID KYC id."
+    description: |-
+      MEANING: The document in which the voter ID number was found, for example Voter id (the card itself) or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the number. It is not read as a word on a page.
+      NOT: The voter ID number itself.
+      IF MISSING: Empty whenever there is no voter ID number.
     type: text
     charset: any
     validators: []
@@ -852,7 +1106,13 @@ fields:
   - key: ration_card
     excel_header: "Ration Card"
     excel_col: 43
-    description: "Ration card number of this person."
+    description: |-
+      MEANING: The number of the ration card (family card) that belongs to the household of the person on this row.
+      WHERE TO LOOK: The ration card itself first; then "Ration Card No" or "Family Card No" on the application form.
+      HOW TO CHOOSE: The card should name this person as the holder or as a family member. Take the card's own number.
+      NOT: The shop number, the number of units or family members, the income, a gas connection number, or a credit card number.
+      FORMAT: 5 to 20 letters and digits. Each state has its own pattern, and slashes are common.
+      IF MISSING: Choose none. The words "Ration card" without a number are not an answer.
     type: text
     charset: alphanumeric
     validators: [ration_card]
@@ -861,16 +1121,25 @@ fields:
     critical: false
     match: normalised
     passthrough: false
+    expected_pages_only: true
     needs_digit: true
+    must_pass_checks: true
+    value_pattern: "[0-9]{2}/[A-Z]/[0-9]{7}|[A-Z]{3}[0-9]{12}"
+    value_pattern_any_label: true
     pdf_labels:
       - "Ration Card No"
       - "Ration Card Number"
       - "Family Card No"
+      - "రేషన్ కార్డు నెం"
 
   - key: source_of_ration_card_kyc_id
     excel_header: "Source of Ration card Kyc ID"
     excel_col: 44
-    description: "Document source cited for the ration card KYC id."
+    description: |-
+      MEANING: The document in which the ration card number was found, for example Ration card or Application form.
+      HOW IT IS FILLED: By rule, from the kind of page that gave the number. It is not read as a word on a page.
+      NOT: The ration card number itself.
+      IF MISSING: Empty whenever there is no ration card number.
     type: text
     charset: any
     validators: []
@@ -885,11 +1154,19 @@ fields:
   - key: dob
     excel_header: "DOB-Dateofincoprotion"
     excel_col: 45
-    description: "Date of birth or date of incorporation for this person or entity."
+    description: |-
+      MEANING: For a private person, the date of birth of the person on this row. For a firm or company, the date it was formed or registered.
+      WHERE TO LOOK: "Date of Birth" or "DOB" in this person's own section of the application form, and on their own identity cards.
+      HOW TO CHOOSE: A typed date on this person's identity card is safer than handwriting. If several documents agree on one date, take that one.
+      NOT: The birth date of a spouse, child, nominee or add-on card holder; the date of the application, signature, card issue or expiry. A date labelled only "Date" is not a birth date, and an age in years is not a date.
+      FORMAT: Day, month, year. In boxes it is normally 8 digits, DDMMYYYY.
+      IF MISSING: Choose none.
     type: date
     charset: digits
     validators: [date]
+    must_pass_checks: true
     look_in: [application_form, form_continuation, id_card, verification_report, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: ["", Date, Dated, Dt, Age]
     cardinality: per_person
     critical: true
     match: normalised
@@ -898,12 +1175,19 @@ fields:
       - "Date of Birth"
       - "DOB (DD/MM/YY)"
       - "DOB"
+      - "D.O.B."
+      - "DOB / Approx Age"
       - "Date of Birth"
 
   - key: remark
     excel_header: "Remark"
     excel_col: 46
-    description: "Free-text remark for this account."
+    description: |-
+      MEANING: A short list of the kinds of detail found for this row, for example "Address,Contact no,Pan card,Dob".
+      HOW IT IS FILLED: By rule, after all other columns. It is not read from a page. The client's exact rule for what to list is not known yet, so a person should check it.
+      NOT: Any remark, comment or note written in the document.
+      FORMAT: The client's own words for each detail, separated by commas.
+      IF MISSING: Empty when nothing was found for the row.
     type: text
     charset: any
     validators: []
@@ -917,7 +1201,11 @@ fields:
   - key: verification_remark
     excel_header: "Verification remark/ verified with available documents "
     excel_col: 47
-    description: "Verification remark based on available documents."
+    description: |-
+      MEANING: Whether the team has checked this row against the available documents: Yes or No.
+      HOW IT IS FILLED: By the team, after their check. The engine must not answer it.
+      NOT: The remarks of a bank verifier or supervisor that are written in the document.
+      IF MISSING: Always leave it empty.
     type: text
     charset: any
     validators: []
@@ -934,11 +1222,18 @@ fields:
   - key: sanction_date
     excel_header: "Sanction Date"
     excel_col: 48
-    description: "Sanction date for the facility."
+    description: |-
+      MEANING: The date on which the bank sanctioned (approved) this loan.
+      WHERE TO LOOK: "Sanction Date", "Date of Sanction" or "Sanctioned on"; best on the sanction ticket, sanction letter or sanction advice.
+      HOW TO CHOOSE: A sanction document of this loan comes first. A date on another paper counts only when that paper calls it the sanction date.
+      NOT: A date labelled only "Date". The date of the application, promissory note, agreement, first payment, renewal or signature; the sanction date of another or earlier loan.
+      FORMAT: Day, month, year, as written.
+      IF MISSING: Choose none. The sheet then shows "Not found".
     type: date
     charset: digits
     validators: [date]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
+    ask_not_labels: ["", Date, Dated, Dt]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -952,7 +1247,12 @@ fields:
   - key: sanction_ticket
     excel_header: "Sanction Ticket/Sanction Advice/ Sanction Letter/Arrangement Letter"
     excel_col: 49
-    description: "Sanction ticket, advice, letter, or arrangement letter reference."
+    description: |-
+      MEANING: Which kind of sanction document is in the file: ST for a sanction ticket, SL for a sanction letter, SA for a sanction advice.
+      HOW IT IS FILLED: By rule, from the pages recognised as a sanction document. It is not copied from a page.
+      NOT: The number, date or amount on that document. An internal approval note of the bank is not a sanction document.
+      FORMAT: ST, SL or SA.
+      IF MISSING: The sheet shows "Not found" when the file has no such document. When there is one but its kind is unclear, a person decides.
     type: text
     charset: any
     validators: []
@@ -968,7 +1268,12 @@ fields:
   - key: application_form
     excel_header: "Application Form (Loan Facility Remark)"
     excel_col: 50
-    description: "Loan facility remark drawn from the application form."
+    description: |-
+      MEANING: Whether the file contains the customer's application form for this loan.
+      HOW IT IS FILLED: By rule: Yes when at least one page was recognised as an application form, otherwise No.
+      NOT: Anything written on the form, or the application number.
+      FORMAT: Yes or No.
+      IF MISSING: "No" means that no such page was recognised, so a person should check it.
     type: text
     charset: any
     validators: []
@@ -983,7 +1288,12 @@ fields:
   - key: dpn
     excel_header: "DPN (Loan Facility Remark)"
     excel_col: 51
-    description: "Demand promissory note (DPN) loan facility remark."
+    description: |-
+      MEANING: Whether the file contains a demand promissory note (DPN): the short signed paper in which the borrower promises to pay the amount on demand.
+      HOW IT IS FILLED: By rule: Yes when at least one page was recognised as a promissory note, otherwise No.
+      NOT: The amount, date or rate written on the note. A mere mention of "DPN" in a list of documents does not count.
+      FORMAT: Yes or No.
+      IF MISSING: "No" means that no such page was recognised, so a person should check it.
     type: text
     charset: any
     validators: []
@@ -998,7 +1308,12 @@ fields:
   - key: agreement_of_loan
     excel_header: "Agreement of Loan "
     excel_col: 52
-    description: "Agreement of loan remark or reference."
+    description: |-
+      MEANING: Whether the file contains the signed loan agreement, including a hypothecation or guarantee agreement.
+      HOW IT IS FILLED: By rule: Yes when at least one page was recognised as a loan agreement, otherwise No.
+      NOT: The agreement's number, date or clauses. General printed terms and conditions do not count.
+      FORMAT: Yes or No.
+      IF MISSING: "No" means that no such page was recognised, so a person should check it.
     type: text
     charset: any
     validators: []
@@ -1013,10 +1328,17 @@ fields:
   - key: nature_of_facility_docs
     excel_header: "Nature of Facility As per Docs"
     excel_col: 53
-    description: "Nature of facility as stated in the documents."
+    description: |-
+      MEANING: The kind of loan as the documents name it, for example term loan, cash credit, overdraft, credit card, or the short or full name of a loan scheme such as DRI or PMRY.
+      WHERE TO LOOK: "Nature of Facility", "Type of Facility", "Facility" or "Type of Loan"; best on the sanction document, then agreement, promissory note and application form. A scheme's short name may stand alone, without a label, near the top of the page.
+      HOW TO CHOOSE: Take the facility that was granted. If the application asks for one kind and the sanction document grants another, take the granted one.
+      NOT: A list of loan kinds in a printed clause such as "loan / cash credit / overdraft", or the title of the document. The purpose of the loan, the amount or the security. Not other products listed in the form's printed choices, and not the customer's loans at other banks.
+      FORMAT: The words or short form as written.
+      IF MISSING: Choose none. The sheet then shows "Not found".
     type: text
     charset: any
     validators: [short_text]
+    expected_pages_only: true
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     cardinality: per_pack
     critical: false
@@ -1033,7 +1355,11 @@ fields:
   - key: nature_of_facility_system
     excel_header: "Nature of Facility As per System"
     excel_col: 54
-    description: "Nature of facility as recorded in the system."
+    description: |-
+      MEANING: The kind of loan as it is recorded in the company's system. It may differ from what the documents say.
+      HOW IT IS FILLED: By the team, from their system. It is not in the document.
+      NOT: The facility, product or scheme read on a page: that belongs in "Nature of Facility As per Docs".
+      IF MISSING: Always leave it empty.
     type: text
     charset: any
     validators: []
@@ -1049,7 +1375,11 @@ fields:
   - key: checker_remark
     excel_header: "Checker Remark"
     excel_col: 55
-    description: "Checker remark (ops column; not filled by the engine)."
+    description: |-
+      MEANING: The note of the team member who checked this row after it was filled.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: Any remark, comment or approval note written in the document.
+      IF MISSING: Always leave it empty.
     type: text
     charset: any
     validators: []
@@ -1062,7 +1392,11 @@ fields:
   - key: checking_date
     excel_header: "Checking  date"
     excel_col: 56
-    description: "Date the checker reviewed this row."
+    description: |-
+      MEANING: The date on which a team member checked this row.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: The date of a bank verification or field visit that is written in the document.
+      IF MISSING: Always leave it empty.
     type: date
     charset: digits
     validators: []
@@ -1080,7 +1414,11 @@ fields:
   - key: updation_remarks
     excel_header: "Updation remarks"
     excel_col: 57
-    description: "Updation remarks from ops."
+    description: |-
+      MEANING: The team's note on what was changed in this row after the check.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: Any remark written in the document.
+      IF MISSING: Always leave it empty.
     type: text
     charset: any
     validators: []
@@ -1093,7 +1431,11 @@ fields:
   - key: checker_name
     excel_header: "Checker Name"
     excel_col: 58
-    description: "Name of the checker who reviewed this row."
+    description: |-
+      MEANING: The name of the team member who checked this row.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: The bank's verifier, approver, sales executive or any other name in the document.
+      IF MISSING: Always leave it empty.
     type: name
     charset: letters
     validators: []
@@ -1112,7 +1454,11 @@ fields:
   - key: checker_status
     excel_header: "Checker Status"
     excel_col: 59
-    description: "Checker status for this row."
+    description: |-
+      MEANING: Whether the team's check of this row is finished, for example Done.
+      HOW IT IS FILLED: By the team. It is not in the document.
+      NOT: The approval or verification status of the loan in the document.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -1127,11 +1473,18 @@ fields:
   - key: roi
     excel_header: "ROI"
     excel_col: 60
-    description: "Rate of interest for the facility."
+    description: |-
+      MEANING: The rate of interest agreed for this loan, per year.
+      WHERE TO LOOK: "Rate of Interest", "Interest % p.a." or "ROI"; best on the sanction document, then promissory note and loan agreement. It is often a number filled into a sentence, such as "interest at the rate of ... % per annum" or "subject to a minimum of ...".
+      HOW TO CHOOSE: Take the normal rate that this customer pays. If the rate is given as a base rate plus a margin, take it as it is written.
+      NOT: A percentage of anything else, such as a bill, a discount or the value of the security. Penal or overdue interest, processing fee, service tax, discount, margin money, a subsidy, or a rate per month when the yearly rate is also given. Not general charges printed for all customers in a brochure or tariff list.
+      FORMAT: A number with its decimal point, usually followed by %.
+      IF MISSING: Choose none. The sheet then shows "Not found".
     type: text
     charset: any
     validators: [interest_rate]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
+    ask_not_labels: [""]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -1145,7 +1498,12 @@ fields:
   - key: page_no_of_roi
     excel_header: "Page No of ROI"
     excel_col: 61
-    description: "Page number where the ROI appears."
+    description: |-
+      MEANING: The page of the PDF on which the rate of interest was found, with a short code for the kind of document.
+      HOW IT IS FILLED: By rule, from the page that gave the ROI value. It is not read from a page.
+      NOT: The page number printed on the paper: pages are counted from the first page of the PDF, which is 1.
+      FORMAT: The page number and, when known, the document code in brackets: ST, SL or SA for a sanction document, DPN for a promissory note. Example: 6(ST).
+      IF MISSING: The sheet shows "Not found" when no ROI was found.
     type: text
     charset: digits
     validators: []
@@ -1162,7 +1520,12 @@ fields:
   - key: page_count
     excel_header: "Page Count of Document"
     excel_col: 62
-    description: "Total page count of the source document pack."
+    description: |-
+      MEANING: The number of pages in the whole PDF file, blank pages included.
+      HOW IT IS FILLED: By rule: the pages of the file are counted.
+      NOT: A number such as "Page 3 of 10" that is printed on a page.
+      FORMAT: A whole number.
+      IF MISSING: Empty only when the file could not be read to its end.
     type: text
     charset: digits
     validators: []
@@ -1176,7 +1539,12 @@ fields:
   - key: security_value_fmv
     excel_header: "Security value of asset (FMV)"
     excel_col: 63
-    description: "Fair market value of the security asset."
+    description: |-
+      MEANING: The fair market value (FMV) of the property or goods given as security: the price in a normal sale without hurry.
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The loan amount, the distress value or the price in a purchase bill.
+      FORMAT: An amount in rupees.
+      IF MISSING: Always leave it empty.
     type: amount
     charset: digits
     validators: []
@@ -1189,7 +1557,12 @@ fields:
   - key: security_value_distress
     excel_header: "Security value of asset (Distress Value)"
     excel_col: 64
-    description: "Distress value of the security asset."
+    description: |-
+      MEANING: The distress value of the security: the lower price expected when it must be sold quickly.
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The fair market value, the realizable value or the loan amount.
+      FORMAT: An amount in rupees.
+      IF MISSING: Always leave it empty.
     type: amount
     charset: digits
     validators: []
@@ -1202,7 +1575,12 @@ fields:
   - key: realizable_value
     excel_header: "Reliazable value of asset "
     excel_col: 65
-    description: "Realizable value of the security asset."
+    description: |-
+      MEANING: The realizable value of the security: the amount that can really be expected from selling it. It normally lies between the distress value and the fair market value.
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The fair market value, the distress value or the loan amount.
+      FORMAT: An amount in rupees.
+      IF MISSING: Always leave it empty.
     type: amount
     charset: digits
     validators: []
@@ -1215,7 +1593,12 @@ fields:
   - key: security_value
     excel_header: "Security Value"
     excel_col: 66
-    description: "Security value recorded for the account."
+    description: |-
+      MEANING: The value of the security as the team records it for this account.
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: The loan amount, a security deposit, or an amount read on a page.
+      FORMAT: An amount in rupees.
+      IF MISSING: Always leave it empty.
     type: amount
     charset: digits
     validators: []
@@ -1228,7 +1611,13 @@ fields:
   - key: business_type
     excel_header: "Business Type"
     excel_col: 67
-    description: "Type of business of the customer."
+    description: |-
+      MEANING: What the customer's business actually does, in a few words, for example grocery shop, tailoring, dairy farming or making steel furniture.
+      WHERE TO LOOK: Any business box of the form or report: "Nature of Business", "Main Business", "Line of Business/Activity" or "Industry/Sector".
+      HOW TO CHOOSE: Take the answer as it is written in the box. If several boxes are filled, take the most specific one: "ready-made clothes shop" is better than "trading".
+      NOT: A bare group word such as Retail, Small, Micro or Agri (see Business category), or a printed choice such as "Others (pls. specify)". Not the firm's name, its legal form, the person's job title, or "self-employed".
+      FORMAT: The words as written.
+      IF MISSING: Choose none. For a salaried person do not use the employer's business.
     type: text
     charset: any
     validators: [short_text]
@@ -1237,51 +1626,76 @@ fields:
     critical: false
     match: fuzzy
     passthrough: false
+    prefer_fuller: true
     labels_in_order: true
     pdf_labels:
       - "Nature of Business"
-      - "You are"
-      - "Self-employed Business"
-      - "Company Type"
+      - "Main Business"
+      - "Line of Business"
+      - "Line of Activity"
+      - "Line of Business/Activity"
+      - "Existing/Proposed line of industrial/business activity"
+      - "Existing/Proposed line of industrial/business activity, with brief description"
+      - "Industry/Sector"
 
   - key: business_industry_type
     excel_header: "Business industry type"
     excel_col: 68
-    description: "Industry type of the business."
+    description: |-
+      MEANING: The broad sector of the customer's business. Only four answers are possible: Manufacturing, Trading, Service Provider or Agriculture.
+      WHERE TO LOOK: One of these four words written in a business box. Otherwise work it out from this row's Business Type.
+      HOW TO CHOOSE: Ask what the business earns its money with. It makes goods (garment making, handloom, metal work): Manufacturing. It buys and sells goods (shop, store, vendor, dealer): Trading. It does work for others (tailor, mechanic, studio, tea stall): Service Provider. It grows crops or keeps animals: Agriculture. If it both makes and sells, choose Manufacturing.
+      NOT: The specific activity itself (see Business Type), a group word such as Retail or Small (see Business category), or the sector of an employer.
+      FORMAT: Exactly one of the four answers. An answer that was worked out is a suggestion: a person must check it.
+      IF MISSING: Choose none when there is no Business Type, or when it does not show what the business does.
     type: text
     charset: any
     validators: [short_text]
     look_in: [application_form, form_continuation, other]
+    ask_also_on: [verification_report]
+    may_suggest: [Manufacturing, Trading, Service Provider, Agriculture]
     cardinality: per_pack
     critical: false
     match: normalised
     passthrough: false
+    # Not "Industry/Sector": that printed box holds the activity (business_type).
     pdf_labels:
-      - "Industry/Sector"
-      - "Nature of Business"
-      - "Main Business"
+      - "Business Industry Type"
 
   - key: business_category
     excel_header: "Business category"
     excel_col: 69
-    description: "Business category classification."
+    description: |-
+      MEANING: The group in which the business is placed: Retail, Small, Micro or Agri.
+      WHERE TO LOOK: One of these group words written in any business box, for example "Main Business: Retail", or in the title of the form itself, for example "Application Form for Small Business". Otherwise it can only be suggested from the Business industry type.
+      HOW TO CHOOSE: A group word written on the form always comes first. If none is written, suggest the usual group: Agriculture gives Agri, Manufacturing gives Small, Service Provider gives Small, Trading gives Retail. Suggest Micro only for one person working alone, such as a tailor or painter.
+      NOT: The specific activity (see Business Type), the broad sector (see Business industry type), the firm's name or address, or a social category such as General, OBC, SC or ST.
+      FORMAT: Exactly one of the four answers. An answer that was worked out is a suggestion: a person must check it.
+      IF MISSING: Choose none when there is no Business industry type.
     type: text
     charset: any
     validators: [short_text]
+    expected_pages_only: true
     look_in: [application_form, form_continuation, other]
+    may_suggest: [Retail, Small, Micro, Agri]
     cardinality: per_pack
     critical: false
     match: normalised
     passthrough: false
+    # A bare group word is the category, whichever business box it stands in.
+    value_pattern: "RETAIL|SMALL|MICRO|AGRI"
+    value_pattern_any_label: true
     pdf_labels:
-      - "Company Name"
-      - "Office name and address"
-      - "Category"
+      - "Business Category"
 
   - key: location_type
     excel_header: "Location type"
     excel_col: 70
-    description: "Location type classification."
+    description: |-
+      MEANING: The client's own class for the location of the customer or business.
+      HOW IT IS FILLED: By the team, from the client's fixed list. The engine does not fill it.
+      NOT: The locality, area or city of an address, or an own judgement of whether a place is urban or rural.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -1296,7 +1710,11 @@ fields:
   - key: type_of_relationship
     excel_header: "Type of Relationship"
     excel_col: 71
-    description: "Type of relationship with the lender."
+    description: |-
+      MEANING: The client's own class for the relationship between this customer and the lender.
+      HOW IT IS FILLED: By the team, from the client's fixed list. The engine does not fill it.
+      NOT: A family relationship such as wife or son, the role in the loan (see Customer Type), or how long the customer has been with the bank.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -1312,7 +1730,11 @@ fields:
   - key: credit_type
     excel_header: "Credit Type"
     excel_col: 72
-    description: "Credit type for the facility."
+    description: |-
+      MEANING: The client's own class for the loan, for example unsecured business loan or cash credit.
+      HOW IT IS FILLED: By the team, from the client's fixed list. The engine does not fill it.
+      NOT: The product or scheme name read on a page, or a credit card type such as Gold.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []
@@ -1328,7 +1750,11 @@ fields:
   - key: tangible_security_type
     excel_header: "Tangible Security Type (Home / House , Land and building,agricultural land,machinary, hypo of stock,machinery)"
     excel_col: 73
-    description: "Type of tangible security (home, land, machinery, hypothecation, etc.)."
+    description: |-
+      MEANING: The kind of physical property given as security for the loan: home or house, land and building, agricultural land, machinery, or hypothecated stock (goods that stay with the borrower but are pledged to the bank).
+      HOW IT IS FILLED: By the team. The engine does not fill it.
+      NOT: A personal guarantee, a promissory note or a cheque: these are not physical property. Not the value of the security, which has its own columns.
+      IF MISSING: Always leave it empty.
     type: enum
     charset: any
     validators: []

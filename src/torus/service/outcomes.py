@@ -20,7 +20,7 @@ from torus.config.schemas import FieldSpec, TemplateConfig, TorusConfig
 from torus.core.models import ExtractionResult
 from torus.readers.general_vlm.transcription import (
     OFF_ROUTE,
-    fields_for_item,
+    fields_for_text,
     locate_off_route,
     match_label,
 )
@@ -34,6 +34,7 @@ from torus.service.readings import (
 MATCHED_EXACT = "matched_exact"
 MATCHED_FUZZY = "matched_similar_label"
 MATCHED_PATTERN = "matched_by_shape"
+MATCHED_ASKED = "found_by_the_model"
 MATCHED_OFF_ROUTE = "matched_on_unexpected_page_type"
 ANSWER_EMPTY = "label_seen_answer_empty"
 NOT_SEEN = "label_not_seen"
@@ -43,6 +44,7 @@ OUTCOMES = (
     MATCHED_EXACT,
     MATCHED_FUZZY,
     MATCHED_PATTERN,
+    MATCHED_ASKED,
     MATCHED_OFF_ROUTE,
     ANSWER_EMPTY,
     PIECE_FAILED,
@@ -66,8 +68,10 @@ def page_outcomes(page: SavedPage, template: TemplateConfig) -> dict[str, str]:
 
     for text in page.texts:
         score, by_label = match_label(text.label, routed)
-        for field in fields_for_item(text.label, text.value, routed):
-            if field not in by_label:
+        for field in fields_for_text(text, routed):
+            if text.asked_field == field.key:
+                note(field, MATCHED_ASKED)
+            elif field not in by_label:
                 note(field, MATCHED_PATTERN)
             else:
                 note(field, MATCHED_EXACT if score == 1.0 else MATCHED_FUZZY)

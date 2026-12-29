@@ -16,7 +16,8 @@ import json
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -24,7 +25,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from torus.classify.apply import classify_document
+from torus.classify.apply import classify_page
 from torus.classify.factory import build_page_classifier
 from torus.classify.persons import assign_document_persons
 from torus.config.schemas import (
@@ -55,6 +56,7 @@ from torus.core.models import (
     ReadHint,
     Reading,
     Region,
+    TranscribedText,
     ValidationContext,
     ValidationResult,
 )
@@ -115,6 +117,7 @@ from torus.service.readings import (
     off_route_fields,
 )
 from torus.service.second_look import look_twice
+from torus.service.ticks import measure_ticks
 from torus.validate.registry import run_validators
 
 log = get_logger(__name__)
@@ -337,7 +340,7 @@ class RunnerReaders:
         vision = self._vision
         transcribe = (
             getattr(reader, "transcribe_page_fields", None)
-            if vision is not None and vision.mode == "transcribe"
+            if vision is not None and vision.mode in ("transcribe", "ask")
             else None
         )
         localize = getattr(reader, "localize_page_fields", None)
@@ -444,6 +447,8 @@ class RunContext:
     on_progress: Callable[[SavedReadings], None] | None = None
     # Pages from a stopped run of the same file; they are not sent again.
     resume: SavedReadings | None = None
+    # Read only these pages (from 0) again; ``resume`` must hold all the others.
+    only_pages: frozenset[int] | None = None
     # Receives the readings and the result, to report what happened to each column.
     on_result: Callable[[SavedReadings, ExtractionResult], None] | None = None
     # Words with positions from a reader on this machine: exact places and a
@@ -490,14 +495,14 @@ def _preprocess(
     document: Document,
     config: TorusConfig,
     progress: Callable[[int], None] | None = None,
+    skip: Collection[int] = (),
 ) -> None:
     pre = config.pipeline.preprocess
     orientation_vocabulary = tuple(
         cue for page_type in config.page_types.page_types for cue in page_type.text_cues
     )
-    for page in document.pages:
-        if not page.has_image:
-            continue
+
+    def clean(page: Page) -> int:
         apply_orientation(
             page,
             detect_orientation(
@@ -510,8 +515,14 @@ def _preprocess(
         apply_quality_repair(page, pre.quality_repair)
         apply_page_quality(page, pre.page_quality)
         apply_blank_detect(page, pre.blank_detect)
-        if progress is not None:
-            progress(page.index + 1)
+        return page.index + 1
+
+    pages = [p for p in document.pages if p.has_image and p.index not in skip]
+    # Each page is cleaned on its own, so the order of work changes nothing.
+    with ThreadPoolExecutor(max_workers=pre.workers) as pool:
+        for done in pool.map(clean, pages):
+            if progress is not None:
+                progress(done)
 
 
 def _fields_for_search(
@@ -1260,11 +1271,21 @@ def _observe_page(
                     for field in fields:
                         report_localization_review(field.key, "no_localization_result")
                 else:
+                    replaced: list[TranscribedText] = []
                     if batch.texts and ctx.find_words is not None:
                         try:
-                            placed = place_texts(
-                                batch.texts, ctx.find_words(page.image)
+                            on_page = ctx.find_words(page.image)
+                            placed, replaced, ticks = measure_ticks(
+                                place_texts(batch.texts, on_page),
+                                page.image,
+                                on_page,
+                                fields,
                             )
+                            if ticks:
+                                report(
+                                    f"tick boxes measured: {ticks} row(s), "
+                                    f"{len(replaced)} answer(s) replaced"
+                                )
                         except Exception as exc:  # noqa: BLE001 - only an extra check
                             report(f"second reader FAILED ({type(exc).__name__})")
                         else:
@@ -1306,6 +1327,7 @@ def _observe_page(
                             quality=page.quality_score,
                             texts=batch.texts,
                             empty=batch.empty,
+                            set_aside=replaced,
                         )
                     for localization in batch.fields:
                         gemma_box_counts[localization.field_key] += 1
@@ -2334,6 +2356,22 @@ def process_file(
         + (f" (limit: first {limit})" if limit is not None else "")
         + f" in {time.perf_counter() - step_started:.1f}s"
     )
+    done_before: dict[int, SavedPage] = {}
+    if ctx.resume is not None and not ocr_only:
+        done_before = ctx.resume.reusable_pages(
+            document_id=document.id,
+            template_id=ctx.template.id,
+            config_hash=cfg.config_hash,
+        )
+    # Pages nobody asked for again need no cleaning, page type or second look.
+    untouched: frozenset[int] = frozenset()
+    if ctx.only_pages is not None:
+        done_before = {i: p for i, p in done_before.items() if i not in ctx.only_pages}
+        untouched = frozenset(done_before)
+        for page in document.pages:
+            if page.index in untouched:
+                page.page_type = done_before[page.index].page_type
+    to_read = [page for page in document.pages if page.index not in untouched]
     say(f"{path.name}: STEP 2/7 CLEAN: straighten, crop and repair the page image")
     step_started = time.perf_counter()
     _preprocess(
@@ -2342,6 +2380,7 @@ def process_file(
         progress=lambda done: say(
             f"{path.name}: cleaned page {done}/{len(document.pages)}"
         ),
+        skip=untouched,
     )
     for p in document.pages:
         say(
@@ -2376,7 +2415,7 @@ def process_file(
         classifier = ctx.classifier or build_page_classifier(
             cfg.page_types, cfg.pipeline.classify, page_text_lookup=texts
         )
-        predictions = classify_document(classifier, document)
+        predictions = [classify_page(classifier, page) for page in to_read]
         checkpoint(
             "classification",
             [
@@ -2387,10 +2426,10 @@ def process_file(
                     "alternatives": prediction.alternatives,
                     "blank": page.blank,
                 }
-                for page, prediction in zip(document.pages, predictions, strict=True)
+                for page, prediction in zip(to_read, predictions, strict=True)
             ],
         )
-        for page, prediction in zip(document.pages, predictions, strict=True):
+        for page, prediction in zip(to_read, predictions, strict=True):
             say(
                 f"{path.name}: page {page.index + 1}: type is "
                 f"{prediction.page_type} (confidence {prediction.confidence:.2f})"
@@ -2412,7 +2451,7 @@ def process_file(
             for p in persons.pages
         ]
 
-        for page, prediction in zip(document.pages, predictions, strict=True):
+        for page, prediction in zip(to_read, predictions, strict=True):
             second = _second_type(prediction, cfg)
             if second is not None:
                 also_types[page.index] = [second]
@@ -2424,6 +2463,8 @@ def process_file(
     saved_pages: dict[int, SavedPage] = {}
     total = len(document.pages)
 
+    vision = cfg.pipeline.layout.vision_localization
+
     def readings(pages: list[SavedPage]) -> SavedReadings:
         return SavedReadings(
             file_stem=path.stem,
@@ -2434,15 +2475,10 @@ def process_file(
             owners=owners,
             pages=pages,
             config_hash=cfg.config_hash,
+            asked=vision.enabled and vision.mode == "ask",
         )
 
-    done_before: dict[int, SavedPage] = {}
     if ctx.resume is not None and not ocr_only:
-        done_before = ctx.resume.reusable_pages(
-            document_id=document.id,
-            template_id=ctx.template.id,
-            config_hash=cfg.config_hash,
-        )
         say(
             f"{path.name}: continuing: {len(done_before)} page(s) were already read"
             if done_before
@@ -2559,9 +2595,8 @@ def process_file(
             config_hash=cfg.config_hash,
         )
     look_again = getattr(ctx.readers, "look_again", None)
-    vision = cfg.pipeline.layout.vision_localization
     if vision.enabled and vision.second_look and callable(look_again):
-        kept_images = {page.index: page.image for page in document.pages}
+        kept_images = {page.index: page.image for page in to_read}
 
         def keep(page: SavedPage) -> None:
             saved_pages[page.index] = page

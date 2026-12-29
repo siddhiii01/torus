@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -207,11 +209,31 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--ask-fields",
+        action="store_true",
+        help=(
+            "Trial: give the model the fields of each page type with their "
+            "descriptions and let it return the values, instead of copying the page "
+            "and matching labels. Without the second reader. Use a separate --out."
+        ),
+    )
+    run.add_argument(
         "--resume",
         action="store_true",
         help=(
             "Continue a stopped run: pages already read with the same settings "
             "are not sent to the model again."
+        ),
+    )
+    run.add_argument(
+        "--pages",
+        type=_page_numbers,
+        default=None,
+        metavar="1,8,12",
+        help=(
+            "Read only these pages of one finished file again and update its "
+            "workbook. The other pages keep their saved readings; the old readings "
+            "are backed up first."
         ),
     )
     run.add_argument(
@@ -503,6 +525,52 @@ def _cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
+def _page_numbers(text: str) -> frozenset[int]:
+    """``1,8,12`` as page positions from 0."""
+    try:
+        numbers = {int(part) for part in text.split(",")}
+    except ValueError:
+        numbers = {0}
+    if min(numbers) < 1:
+        raise argparse.ArgumentTypeError("give page numbers such as 1,8,12")
+    return frozenset(number - 1 for number in numbers)
+
+
+def _finished_readings(
+    path: Path,
+    readings_path: Path,
+    pages: frozenset[int],
+    *,
+    template_id: str,
+    config_hash: str,
+) -> SavedReadings:
+    """The finished run whose other pages are kept, copied aside before the change."""
+    from torus.ingest.hashing import file_sha256
+    from torus.service.readings import SavedReadings
+
+    if not readings_path.is_file():
+        raise ConfigError("--pages needs a finished run in the --out folder")
+    saved = SavedReadings.load(readings_path)
+    known = {page.index for page in saved.pages}
+    if not pages <= known:
+        raise ConfigError(f"--pages: this file has pages 1 to {len(known)}")
+    kept = saved.reusable_pages(
+        document_id=file_sha256(path),
+        template_id=template_id,
+        config_hash=config_hash,
+    )
+    if not known - pages <= set(kept):
+        raise ConfigError(
+            "--pages: the file or the settings changed since that run, or other "
+            "pages were not read; run the whole file again"
+        )
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = readings_path.with_name(f"{readings_path.stem}.before-{stamp}.json")
+    shutil.copy2(readings_path, backup)
+    print(f"torus run: earlier readings kept in {backup.name}")
+    return saved
+
+
 def _output_names(inputs: list[Path]) -> list[str]:
     """One name per input; the extension is added only when two would clash."""
     stems = [path.stem.lower() for path in inputs]
@@ -532,6 +600,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not inputs:
         print("torus run: no supported files found", file=sys.stderr)
         return 1
+    if getattr(args, "pages", None) is not None and len(inputs) != 1:
+        print("torus run: --pages works on one file", file=sys.stderr)
+        return 2
     folder.mkdir(parents=True, exist_ok=True)
     worst = 0
     names = _output_names(inputs)
@@ -678,6 +749,30 @@ def _with_second_look(config: TorusConfig) -> TorusConfig:
     return config.model_copy(update={"pipeline": pipeline})
 
 
+def _with_ask_fields(config: TorusConfig) -> TorusConfig:
+    """Ask for each page's fields by description; labels are not matched in code.
+
+    No second reader takes part, so nothing is confirmed. The settings get their own
+    hash: pages read the other way must not be reused by --resume.
+    """
+    from torus.config import compute_config_hash
+
+    layout = config.pipeline.layout
+    vision = layout.vision_localization.model_copy(
+        update={"mode": "ask", "second_reader": None, "second_look": False}
+    )
+    layout = layout.model_copy(update={"vision_localization": vision})
+    pipeline = config.pipeline.model_copy(update={"layout": layout})
+    return config.model_copy(
+        update={
+            "pipeline": pipeline,
+            "config_hash": compute_config_hash(
+                pipeline, config.readers, config.page_types, config.templates
+            ),
+        }
+    )
+
+
 def _run_pipeline(
     args: argparse.Namespace,
     log_path: Path | None = None,
@@ -693,6 +788,7 @@ def _run_pipeline(
     from torus.run_log import RunLog
     from torus.service.diagnostics import funnel_table
     from torus.service.outcomes import run_settings, save_report, stage_report
+    from torus.service.readings import asking_template
     from torus.service.run import (
         RunContext,
         RunnerReaders,
@@ -704,8 +800,17 @@ def _run_pipeline(
 
     try:
         config = load_config(args.config_dir)
+        if args.ask_fields and args.second_look:
+            print(
+                "torus run: --ask-fields is a trial of one reading alone; run it "
+                "without --second-look",
+                file=sys.stderr,
+            )
+            return 2
         if args.second_look:
             config = _with_second_look(config)
+        if args.ask_fields:
+            config = _with_ask_fields(config)
         if args.rectangles_only and args.ocr_only:
             print(
                 "torus run: choose either --rectangles-only or --ocr-only",
@@ -747,6 +852,8 @@ def _run_pipeline(
             template = config.template(args.template_id)
         except KeyError as exc:
             raise ConfigError(str(exc.args[0])) from exc
+        if args.ask_fields:
+            template = asking_template(template)
 
         calibrator_path = args.calibrator
         if calibrator_path is None and not args.ocr_only:
@@ -848,7 +955,17 @@ def _run_pipeline(
         if readings_path is not None:
             # Not an answer sheet yet, but already paid for: keep it first.
             partial_path = readings_path.with_name(f"{readings_path.stem}.partial.json")
-            if getattr(args, "resume", False):
+            pages = getattr(args, "pages", None)
+            if pages is not None:
+                ctx.only_pages = pages
+                ctx.resume = _finished_readings(
+                    inputs[0],
+                    readings_path,
+                    pages,
+                    template_id=template.id,
+                    config_hash=config.config_hash,
+                )
+            elif getattr(args, "resume", False):
                 ctx.resume = _unfinished(readings_path, partial_path)
                 if ctx.resume is None:
                     print("torus run: nothing to continue; reading the whole file")

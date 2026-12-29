@@ -69,7 +69,5 @@ def build_structured_messages(hint: ReadHint) -> list[dict[str, str]]:
     """Build the one-field JSON transcription prompt."""
     messages = build_messages(hint)
     messages[0] = {"role": "system", "content": _STRUCTURED_SYSTEM}
-    messages[1]["content"] += (
-        '\nReturn {"text": "..."} or {"text": null} if illegible.'
-    )
+    messages[1]["content"] += '\nReturn {"text": "..."} or {"text": null} if illegible.'
     return messages

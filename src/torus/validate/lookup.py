@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from torus.core.errors import ConfigError
@@ -28,6 +29,7 @@ PIN_LIST_MISSING = "pin_directory_unavailable"
 PIN_MASTER_FILE = "india_post_pincodes.csv"
 STATES_FILE = "india_states_uts.txt"
 ALIASES_FILE = "india_state_aliases.csv"
+STD_CODES_FILE = "india_std_codes.csv"
 
 _PIN_RE = re.compile(r"[1-9][0-9]{5}")
 _WS = re.compile(r"\s+")
@@ -43,6 +45,20 @@ def normalise_place(text: str) -> str:
     """Casefold, drop . and ,, collapse whitespace, unify ampersand with 'and'."""
     t = _PUNCT.sub(" ", text.casefold().replace("&", " and "))
     return _WS.sub(" ", t).strip()
+
+
+@lru_cache(maxsize=1)
+def std_codes() -> dict[str, str]:
+    """City -> STD code, for cities whose landline numbers have eight digits."""
+    path = lookups_dir() / STD_CODES_FILE
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return {
+                normalise_place(row["city"]): row["std_code"]
+                for row in csv.DictReader(handle)
+            }
+    except (OSError, KeyError) as exc:
+        raise ConfigError(f"cannot read {STD_CODES_FILE}") from exc
 
 
 @dataclass(frozen=True)

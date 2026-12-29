@@ -16,6 +16,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any
 
 from PIL import Image
@@ -25,12 +26,15 @@ from torus.config.schemas import FieldSpec
 from torus.core.errors import ReaderError
 from torus.core.models import (
     TRANSCRIPTION_METHOD,
+    WORKED_OUT_LABEL,
     BBox,
     FieldLocalization,
     TranscribedText,
     UnmatchedText,
+    ValidationContext,
 )
 from torus.core.types import FieldType
+from torus.validate.registry import run_validators
 
 LABEL_SIMILARITY_MIN = 0.88
 OFF_ROUTE = "label_matched_on_unexpected_page_type"
@@ -40,6 +44,8 @@ _EMPTY = frozenset({"", "null", "ddmmyyyy", "ddmmyy"})
 _BRACKETS = re.compile(r"\([^)]*\)")
 _NOT_WORD = re.compile(r"[\W_]+")
 _DIGITS = re.compile(r"\d+")
+# The number of a question ("12. * Gender", "(4) Name") is not part of its label.
+_QUESTION_NUMBER = re.compile(r"^\s*(?:\(\d{1,3}\)|\d{1,3}\s*[.)])[\s*]*(?=[^\W\d_])")
 _NO_SECTION = frozenset({"", "null", "none", "unknown", "empty"})
 _WORD = re.compile(r"[^\W\d_]{3,}")
 _PIN_IN_TEXT = re.compile(r"(?<!\d)[1-9]\d{2} ?\d{3}(?!\d)")
@@ -75,6 +81,7 @@ class TranscribedItem:
     label: str
     value: str
     confidence: float | None = None
+    asked_field: str | None = None  # set when the model was asked for this field
 
 
 def tile_boxes(rows: int, cols: int, overlap: float) -> list[BBox]:
@@ -160,19 +167,24 @@ def build_transcription_messages(*, close_ups: bool = False) -> list[dict[str, s
                 "bottom. For every printed label whose answer area is visible, "
                 "return the section heading above it (empty if not visible), the "
                 "label exactly as printed, and the answer exactly as written. "
+                "Copy the heading's printed words, not only its number; never name a "
+                "section yourself. When a new heading starts, use it for every "
+                "answer below it. "
                 "Handwriting in comb boxes has one character per box: join the "
                 "characters into one string, with a space where a box is left "
                 "empty between words; the box lines are not characters. For tick "
                 "boxes, return the text printed beside the ticked box, without the "
-                "tick mark. Never expand, shorten, correct, translate or reformat: "
-                "if the page says M return M, not Male; keep dates, spelling and "
+                "tick mark. "
+                "Never expand, shorten, correct, translate or reformat: "
+                "if the page says Rd return Rd, not Road; keep dates, spelling and "
                 "punctuation as written. Copy an e-mail address character by "
                 "character: write a dot, hyphen or underscore only where one is "
                 "visibly written, and a space where there is only a gap; never "
                 "complete it from a name or a usual pattern. If NA is written, return "
                 "it as written. Use "
                 "null only when nothing is written. Copy only what is visible; never "
-                "guess, complete or invent. Skip rows cut off by "
+                "guess, complete or invent. An empty page, a sketch or a photo has no "
+                "form: return no answers for it. Skip rows cut off by "
                 "the image edge. Also return, with an empty label, the printed "
                 "heading of an identity card, an identity number printed without a "
                 "label, and any handwritten number or note that has no printed "
@@ -276,16 +288,23 @@ def parse_answers(
     return found, empty
 
 
+_WHEN = frozenset({"date", "time"})
+
+
 def fields_for_label(label: str, fields: Sequence[FieldSpec]) -> list[FieldSpec]:
     """Fields whose configured label is this printed one (best matches only)."""
-    return match_label(label, fields)[1]
+    found = match_label(label, fields)[1]
+    if _WHEN & set(re.findall(r"[a-z]+", label.casefold())):  # also in brackets
+        # "Residence (Date and Time)" in a call log is when, not which number.
+        found = [field for field in found if field.type is not FieldType.PHONE_IN]
+    return found
 
 
 def match_label(
     label: str, fields: Sequence[FieldSpec]
 ) -> tuple[float, list[FieldSpec]]:
     """Similarity of the best configured label (1.0 = same) and its fields."""
-    printed = _normalise(label)
+    printed = _normalise(_QUESTION_NUMBER.sub("", label))
     if not printed:
         return 0.0, []
     scored = [
@@ -305,6 +324,41 @@ def match_label(
     return best, [field for score, field in scored if score == best]
 
 
+def is_blank_answer(value: str) -> bool:
+    return _compact(value) in _EMPTY
+
+
+def fields_for_text(
+    text: TranscribedText | TranscribedItem, fields: Sequence[FieldSpec]
+) -> list[FieldSpec]:
+    """The field the model chose if it can hold the answer, else those of its label."""
+    chosen = [
+        field
+        for field in fields
+        if field.key == text.asked_field and _can_hold(field, text)
+    ]
+    if chosen or text.label == WORKED_OUT_LABEL:
+        return chosen
+    return fields_for_item(text.label, text.value, fields)
+
+
+def _can_hold(field: FieldSpec, text: TranscribedText | TranscribedItem) -> bool:
+    """The model may name a field too easily, so its choice has to pass the checks."""
+    if text.label == WORKED_OUT_LABEL:
+        return text.value in field.may_suggest
+    label = _normalise(text.label)
+    value = _pin_or_text(field, text.value)
+    if (
+        value is None
+        or value.rstrip().endswith(":")  # a printed label
+        or (label and _normalise(value) == label)
+        or label in {_normalise(known) for known in field.ask_not_labels}
+    ):
+        return False
+    context = ValidationContext(column_key=field.key)
+    return all(r.passed for r in run_validators(field.validators, value, context))
+
+
 def _is_read(field: FieldSpec) -> bool:
     return (
         not field.passthrough and field.duplicate_of is None and field.derived is None
@@ -316,6 +370,9 @@ def fields_for_item(
 ) -> list[FieldSpec]:
     """Fields for this answer: by printed label, else by an unmistakable shape."""
     by_label = fields_for_label(label, fields)
+    if by_label and all(f.type is FieldType.EMAIL for f in by_label):
+        # A mobile number written on the e-mail line is no e-mail address.
+        by_label, label = (by_label, label) if "@" in value else ([], "")
     shape = re.sub(r"[\s.\-]", "", value).upper()
     if by_label:
         # An ID number beside "Door No" is still that ID: a shape no other column
@@ -401,6 +458,7 @@ def drop_cut_answers(texts: Sequence[TranscribedText]) -> list[TranscribedText]:
             and bool(label)
             and any(
                 other.piece != text.piece
+                and other.asked_field == text.asked_field
                 and other.piece.y0 < text.piece.y1
                 and text.piece.y0 < other.piece.y1
                 and other.piece.x0 < text.piece.x1
@@ -425,8 +483,10 @@ def locate_texts(
 ) -> list[FieldLocalization]:
     """Field values of one page from everything read on it (no model needed)."""
     found: list[FieldLocalization] = []
-    for text in drop_cut_answers(carry_sections(texts)):
-        item = TranscribedItem(text.section, text.label, text.value)
+    for text in _drop_unsplit(drop_cut_answers(carry_sections(texts)), fields):
+        item = TranscribedItem(
+            text.section, text.label, text.value, asked_field=text.asked_field
+        )
         found.extend(
             _placed(
                 locate_items([item], fields, tile=text.piece, page_index=page_index),
@@ -434,6 +494,37 @@ def locate_texts(
             )
         )
     return drop_repeats(found)
+
+
+def _drop_unsplit(
+    texts: Sequence[TranscribedText], fields: Sequence[FieldSpec]
+) -> list[TranscribedText]:
+    """A whole address named for each of its fields was not split: it is no value.
+
+    It stays for the PIN code, which is taken out of the text. Only answers the model
+    named a field for are looked at.
+    """
+    parts = {f.key for f in fields if f.type is FieldType.ADDRESS}
+    whole = {f.key for f in fields if f.type is FieldType.PIN}
+
+    def source(text: TranscribedText) -> tuple[object, ...]:
+        return (_corners(text.piece), text.label, text.value)
+
+    named: dict[tuple[object, ...], set[str]] = {}
+    for text in texts:
+        if text.asked_field is not None:
+            named.setdefault(source(text), set()).add(text.asked_field)
+    return [
+        text
+        for text in texts
+        if text.asked_field is None
+        or text.asked_field in whole
+        or len(named[source(text)] & parts) < 2
+    ]
+
+
+def _corners(box: BBox) -> tuple[float, float, float, float]:
+    return (box.x0, box.y0, box.x1, box.y1)
 
 
 def _placed(
@@ -465,7 +556,7 @@ def locate_off_route(
     """
     found: list[FieldLocalization] = []
     for text in drop_cut_answers(carry_sections(texts)):
-        if fields_for_item(text.label, text.value, routed):
+        if fields_for_text(text, routed) or text.label == WORKED_OUT_LABEL:
             continue
         labelled = bool(_normalise(text.label))
         allowed = [f for f in others if labelled or f.value_pattern_any_label]
@@ -487,7 +578,7 @@ def unmatched_texts(
     """Each different reading that no column takes."""
     kept: dict[tuple[str, str], UnmatchedText] = {}
     for text in carry_sections(texts):
-        if not fields_for_item(text.label, text.value, fields):
+        if not fields_for_text(text, fields):
             kept.setdefault(
                 (_normalise(text.label), _compact(text.value)),
                 UnmatchedText(
@@ -510,7 +601,7 @@ def locate_items(
     """Turn transcribed pairs into field values located at their page piece."""
     found: list[FieldLocalization] = []
     for item in items:
-        for field in fields_for_item(item.label, item.value, fields):
+        for field in fields_for_text(item, fields):
             try:
                 found.append(
                     FieldLocalization(
@@ -573,6 +664,7 @@ def section_key(section: str) -> str:
     return key if key not in _NO_SECTION else "unknown"
 
 
+@lru_cache(maxsize=200_000)  # the same few labels are compared on every page
 def _similarity(left: str, right: str) -> float:
     # "Address 1" and "Address 2" look alike but are different questions.
     if _DIGITS.findall(left) != _DIGITS.findall(right):

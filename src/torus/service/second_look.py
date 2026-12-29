@@ -41,10 +41,11 @@ from torus.readers.general_vlm.transcription import (
     carry_sections,
     compact_text,
     drop_cut_answers,
-    fields_for_item,
     fields_for_label,
+    fields_for_text,
     section_key,
 )
+from torus.service.consistency import title_against, titles_by_section
 from torus.service.placing import place_texts
 from torus.service.readings import SavedPage, fields_for_page
 from torus.validate.registry import run_validators
@@ -53,6 +54,7 @@ CHECK_FAILED = "check failed"
 UNSURE = "model unsure"
 DIFFERS = "read differently elsewhere"
 NOTHING_READ = "label without an answer"
+TITLE_DIFFERS = "does not fit the title"
 
 # A second reading further away than this is about another row, not this answer.
 _OTHER_ROW_SHARE = 0.4
@@ -121,7 +123,19 @@ def find_doubts(
         if words(item.text.value) not in ignored
     ]
     types = {page.index: page.page_type for page in usable}
+    titles = {page.index: titles_by_section(page.texts, template) for page in usable}
     for item in items:
+        if any(
+            title_against(
+                spec,
+                item.text.value,
+                section_key(item.text.section),
+                titles[item.page],
+                template,
+            )
+            for spec in item.fields
+        ):
+            item.reasons.add(TITLE_DIFFERS)
         if not passes(item.text.value, item.fields, types[item.page]):
             item.reasons.add(CHECK_FAILED)
         if (
@@ -176,8 +190,7 @@ def _items(page: SavedPage, template: TemplateConfig) -> list[_Item]:
     return [
         _Item(page.index, position, text, fields)
         for position, text in zip(order, carried, strict=True)
-        if id(text) in whole
-        and (fields := fields_for_item(text.label, text.value, routed))
+        if id(text) in whole and (fields := fields_for_text(text, routed))
     ]
 
 

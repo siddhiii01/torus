@@ -38,6 +38,7 @@ from torus.readers.general_vlm.transcription import (
     unmatched_texts,
 )
 from torus.service.confirm import confirm_cells
+from torus.service.consistency import mark_doubts, name_workplaces
 from torus.validate.registry import run_validators
 
 
@@ -80,6 +81,9 @@ class SavedReadings(BaseModel):
     config_hash: str | None = Field(
         default=None, description="Settings the pages were read with."
     )
+    asked: bool = Field(
+        default=False, description="Read by asking for fields, not by copying pages."
+    )
 
     def reusable_pages(
         self, *, document_id: str, template_id: str, config_hash: str
@@ -113,6 +117,21 @@ def readable_fields(template: TemplateConfig) -> list[FieldSpec]:
         for f in template.scored_fields()
         if f.duplicate_of is None and f.derived is None and f.look_in
     ]
+
+
+def asking_template(template: TemplateConfig) -> TemplateConfig:
+    """The template with the further page types on which fields are asked for."""
+    return template.model_copy(
+        update={
+            "asked": True,
+            "fields": [
+                f.model_copy(update={"look_in": [*f.look_in, *f.ask_also_on]})
+                if f.look_in and not template.asked
+                else f
+                for f in template.fields
+            ],
+        }
+    )
 
 
 def fields_for_page(
@@ -218,10 +237,17 @@ def build_result(
     min_confidence: float = 0.9,
 ) -> ExtractionResult:
     """Rows, rule-filled columns and leftovers: shared by a run and a rebuild."""
+    read = [(page.index, page.texts) for page in saved.pages if not page.doubtful]
+    observations = name_workplaces(read, observations, template)
+    observations = mark_doubts(read, observations, template)
     grouped = group_address_blocks(saved.owners, observations, template)
     plan = plan_rows(saved.owners, grouped, template)
     rows = fill_derived(
-        LlmFieldMapper(llm_client).map_plan(plan, template),
+        LlmFieldMapper(llm_client).map_plan(
+            plan,
+            template,
+            page_texts={p.index: [t.value for t in p.texts] for p in saved.pages},
+        ),
         template,
         page_count=saved.page_count,
         planned=plan.rows,
@@ -257,6 +283,8 @@ def rebuild(
     min_confidence: float = 0.9,
 ) -> ExtractionResult:
     """Make the result again from saved readings; no model is called."""
+    if saved.asked:
+        template = asking_template(template)
     if template.one_person:  # also for readings saved before the setting existed
         shared = {"person_index": None, "person_role": None}
         owners = [owner.model_copy(update=shared) for owner in saved.owners]

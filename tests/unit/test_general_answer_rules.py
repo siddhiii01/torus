@@ -207,7 +207,7 @@ def test_clear_office_block_gets_its_own_row(template) -> None:
         _obs("customer_name", "JANE DOE"),
         _obs("dob", "02/03/1980"),
     )
-    assert [r["address_line1"].value for r in rows] == ["1 LAKE ROAD", "9 MILL LANE"]
+    assert [r["address_line1"].value for r in rows] == ["1", "9"]
     assert rows[1]["address_line3"].value == "DOCKS"
     assert "ONLY IN SECTION" not in (rows[1]["address_line1"].reason or "")
     assert [r["customer_name"].value for r in rows] == ["JANE DOE", "JANE DOE"]
@@ -237,7 +237,7 @@ def test_extra_row_repeats_the_decision_made_on_the_main_row(template) -> None:
 def test_unclear_office_block_stays_on_one_row(template) -> None:
     one_label = _obs("address_line1", "9 MILL LANE", label="Office", section="office")
     rows = _rows(template, *_home(), one_label)
-    assert len(rows) == 1 and rows[0]["address_line1"].value == "1 LAKE ROAD"
+    assert len(rows) == 1 and rows[0]["address_line1"].value == "1"
 
 
 def test_only_address_is_never_moved_off_the_main_row(template) -> None:
@@ -246,7 +246,7 @@ def test_only_address_is_never_moved_off_the_main_row(template) -> None:
         _obs("address_line1", "9 MILL LANE", label="Address 1", section="office"),
         _obs("address_line3", "DOCKS", label="Address 3", section="office"),
     )
-    assert len(rows) == 1 and rows[0]["address_line1"].value == "9 MILL LANE"
+    assert len(rows) == 1 and rows[0]["address_line1"].value == "9"
 
 
 # --- derived columns --------------------------------------------------------

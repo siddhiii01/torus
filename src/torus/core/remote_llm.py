@@ -35,6 +35,8 @@ MODEL_ENV = "TORUS_REMOTE_LLM_MODEL"
 CHAT_PATH = "/chat/completions"
 MAX_ATTEMPTS = 3
 RETRY_DELAY_S = 5.0
+# Any fixed number: it only makes a server repeat its random choices, if it has any.
+SEED = 42
 # A served model answers in seconds to minutes; hours only make sense for a model
 # running on this computer's processor.
 TIMEOUT_ENV = "TORUS_REMOTE_LLM_TIMEOUT_S"
@@ -119,7 +121,7 @@ def post_chat(
         headers["id"] = remote.header_id
     if _no_token_scores:
         payload = {k: v for k, v in payload.items() if k != "logprobs"}
-    body = json.dumps({**payload, "stream": True}).encode("utf-8")
+    body = json.dumps({"seed": SEED, **payload, "stream": True}).encode("utf-8")
     for attempt in range(1, MAX_ATTEMPTS + 1):
         request = urllib.request.Request(
             remote.base_url + CHAT_PATH, data=body, headers=headers, method="POST"

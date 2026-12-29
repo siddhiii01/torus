@@ -621,6 +621,9 @@ class PreprocessConfig(BaseModel):
     levels: LevelsConfig = Field(default_factory=LevelsConfig)
     blank_detect: BlankDetectConfig = Field(default_factory=BlankDetectConfig)
     page_quality: PageQualityConfig = Field(default_factory=PageQualityConfig)
+    workers: int = Field(
+        default=1, ge=1, le=8, description="Pages cleaned at the same time."
+    )
 
 
 class ClassifyStrategy(StrEnum):
@@ -1116,12 +1119,14 @@ class VisionLocalizationConfig(BaseModel):
         le=0.5,
         description="Relative padding for the candidate-selection compatibility path.",
     )
-    mode: Literal["boxes", "transcribe"] = Field(
+    mode: Literal["boxes", "transcribe", "ask"] = Field(
         default="boxes",
         description=(
             "boxes: the model finds fields and draws boxes, then each box is read "
             "again. transcribe: the model copies label/answer pairs from "
-            "overlapping page pieces and Torus matches the labels to fields."
+            "overlapping page pieces and Torus matches the labels to fields. ask: "
+            "the model gets the same pieces with the page's fields and their "
+            "descriptions, and returns only those fields (torus run --ask-fields)."
         ),
     )
     cut: Literal["grid", "strips"] = Field(
@@ -1897,6 +1902,21 @@ class FieldSpec(BaseModel):
             "gives way to a reading that has one."
         ),
     )
+    tick_choices: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The choices printed with a tick box each, in their printed order. "
+            "Which box is marked is then also measured on the page."
+        ),
+    )
+    must_pass_checks: bool = Field(
+        default=False,
+        description=(
+            "A reading that fails a validator is never written, only noted: the "
+            "format is fixed, so a failed one is certainly not the value. Plain "
+            'words ("APPLIED FOR") are still shown.'
+        ),
+    )
     derived: (
         Literal[
             "page_count",
@@ -1935,6 +1955,66 @@ class FieldSpec(BaseModel):
     value_pattern_any_label: bool = Field(
         default=False,
         description="Also use value_pattern beside a label no column knows.",
+    )
+    area_code_into: str | None = Field(
+        default=None,
+        description="Column that takes the STD code written together with a landline.",
+    )
+    area_code_city: str | None = Field(
+        default=None,
+        description=(
+            "Column with the city of this landline. When no STD code was read, the "
+            "public code of that city is used; the cell always needs review."
+        ),
+    )
+    expected_pages_only: bool = Field(
+        default=False,
+        description=(
+            "Never filled from a page type outside look_in: an account number on a "
+            "phone bill is another account."
+        ),
+    )
+    prefer_fuller: bool = Field(
+        default=False,
+        description="Of different descriptions, the one with the most words is used.",
+    )
+    min_digits: int = Field(
+        default=0, ge=0, description="A reading with fewer digits is not this value."
+    )
+    witness_page_types: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Page types of look_in that may settle how a name is spelt, but never "
+            "whose name it is: their name must share a word with one on another page."
+        ),
+    )
+    own_sections: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Words of secondary_sections that still belong to the applicant for this "
+            "column: a mobile number under Office is the applicant's own."
+        ),
+    )
+    ask_also_on: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Further page types to ask for this field when the model is given the "
+            "description (mode=ask). Not used when labels are matched in code."
+        ),
+    )
+    ask_not_labels: list[str] = Field(
+        default_factory=list,
+        description=(
+            "mode=ask: printed labels that never mark this field, such as a bare "
+            "Date for a date of birth; an empty text means no label at all."
+        ),
+    )
+    may_suggest: list[str] = Field(
+        default_factory=list,
+        description=(
+            "mode=ask: the only words the model may suggest when the answer is not "
+            "written but follows from the page. Always for a person to check."
+        ),
     )
     overflow_into: list[str] = Field(
         default_factory=list,
@@ -1997,6 +2077,18 @@ class FieldSpec(BaseModel):
         return self
 
 
+class TitleCheck(BaseModel):
+    """A person's title and ticked gender are two readings of one fact."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    field: str = Field(min_length=1, description="Key of the gender column.")
+    labels: list[str] = Field(min_length=1, description="Printed labels of a title.")
+    titles: dict[str, str] = Field(
+        min_length=1, description="Title to the value it implies in that column."
+    )
+
+
 class TemplateConfig(BaseModel):
     """Client Excel template: the only columns the engine fills.
 
@@ -2027,6 +2119,17 @@ class TemplateConfig(BaseModel):
             "there go to the review note when another section has the field."
         ),
     )
+    workplace_labels: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Printed labels of an employer's name. The address block that follows "
+            "one is the workplace, even when its section heading was not read."
+        ),
+    )
+    title_check: TitleCheck | None = Field(
+        default=None,
+        description="An answer the title speaks against is read again and noted.",
+    )
     address_row_sections: list[str] = Field(
         default_factory=list,
         description=(
@@ -2049,6 +2152,14 @@ class TemplateConfig(BaseModel):
             "address (numbered when a person has several)."
         ),
     )
+    asked: bool = Field(
+        default=False,
+        exclude=True,
+        description=(
+            "Set by --ask-fields, never in a file: the model named the fields, so "
+            "its answers are weighed by the extra rules of that mode."
+        ),
+    )
     never_answers: list[str] = Field(
         default_factory=list,
         description="Whole values that are form wording, never a customer's answer.",
@@ -2068,6 +2179,13 @@ class TemplateConfig(BaseModel):
     repeat_on_address_rows: list[str] = Field(
         default_factory=list,
         description="Person columns repeated on each extra address row.",
+    )
+    door_number_first: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Two columns: the first keeps only the door number of an address, and "
+            "the street written behind it moves to the second."
+        ),
     )
     address_split: list[AddressSplit] = Field(
         default_factory=list,
@@ -2090,8 +2208,23 @@ class TemplateConfig(BaseModel):
                 )
                 raise ValueError(msg)
         unknown = [k for k in self.repeat_on_address_rows if k not in key_set]
+        unknown += [k for k in self.door_number_first if k not in key_set]
+        if self.title_check is not None and self.title_check.field not in key_set:
+            unknown.append(self.title_check.field)
+        if len(self.door_number_first) not in (0, 2):
+            raise ValueError(f"template {self.id!r}: door_number_first needs 2 columns")
         unknown += [k for k in self.found_labels if k not in key_set]
         unknown += [k for f in self.fields for k in f.overflow_into if k not in key_set]
+        unknown += [
+            f.area_code_into
+            for f in self.fields
+            if f.area_code_into is not None and f.area_code_into not in key_set
+        ]
+        unknown += [
+            f.area_code_city
+            for f in self.fields
+            if f.area_code_city is not None and f.area_code_city not in key_set
+        ]
         unknown += [
             kind.number_field
             for kind in self.document_kinds

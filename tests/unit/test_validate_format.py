@@ -16,7 +16,7 @@ from torus.validate import (
     verhoeff_check_digit,
     verhoeff_valid,
 )
-from torus.validate.format import parse_date
+from torus.validate.format import parse_date, split_area_code
 
 CTX = ValidationContext(column_key="c")
 
@@ -153,13 +153,15 @@ CASES: dict[str, tuple[list[str], list[str]]] = {
             "01022000",
             "2000-02-29",
             " 31/12/1999 ",
+            "01/02/00",  # a date as people write it; its century stays open
         ],
         [
             "29/02/2001",  # not a leap year
             "31/04/2000",
             "00/01/2000",
             "13/13/2000",
-            "01/02/00",  # two-digit year is ambiguous
+            "31/02/00",
+            "01.02",
             "01/02-2000",  # mixed separators
             "2000/02/01",
             "0102200O",
@@ -264,3 +266,29 @@ def test_dates_with_spaces_are_dates(written: str) -> None:
 @pytest.mark.parametrize("written", ["12 05 85", "45 05 1985", "12/05-1985"])
 def test_unclear_dates_still_fail(written: str) -> None:
     assert isinstance(parse_date(written), str)
+
+
+@pytest.mark.parametrize("value", ["AB/12/123/123456", "ab/1/23/1234567"])
+def test_voter_numbers_from_older_cards_pass(value: str) -> None:
+    assert _passes("epic", value)
+    assert not _passes("epic", value.replace("/", ""))
+
+
+@pytest.mark.parametrize(
+    ("value", "parts"),
+    [
+        ("04423456789", ("044", "23456789")),
+        ("044-2345 6789", ("044", "23456789")),
+        ("+91 44 23456789", ("044", "23456789")),
+        ("(0422) 2345678", ("0422", "2345678")),
+        ("23456789", None),  # no code written
+        ("04222345678", None),  # where the code ends is not known
+        ("9876543210", None),  # a mobile number
+        ("044-234567", None),  # a digit is missing
+        ("044 23456789 / 24567890", ("044", "23456789")),  # the first of two
+    ],
+)
+def test_area_code_is_split_only_when_certain(
+    value: str, parts: tuple[str, str] | None
+) -> None:
+    assert split_area_code(value) == parts

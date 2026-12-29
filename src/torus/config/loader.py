@@ -234,7 +234,8 @@ def _cross_check(
     known = page_types.ids()
     for template in templates.values():
         for field in template.fields:
-            missing = [pt for pt in field.look_in if pt not in known]
+            listed = [*field.look_in, *field.ask_also_on]
+            missing = [pt for pt in listed if pt not in known]
             if missing:
                 raise ConfigError(
                     f"template {template.id!r} field {field.key!r}: "

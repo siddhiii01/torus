@@ -46,8 +46,12 @@ def _strip_country_and_trunk(digits: str, *, plus: bool) -> str:
     return digits
 
 
+# A dot between long groups ("6561.0002") is a separator; "18.4.10" is a date or time.
+_PHONE_DOT = re.compile(r"(?<=\d{3})\.(?=\d{3})")
+
+
 def _phone_digits(value: str) -> tuple[str, bool] | None:
-    s = _PHONE_PUNCT.sub("", value.strip())
+    s = _PHONE_PUNCT.sub("", _PHONE_DOT.sub("", value.strip()))
     plus = s.startswith("+")
     body = s[1:] if plus else s
     if not _all_digits(body):
@@ -68,6 +72,47 @@ def _indian_mobile(value: str, _ctx: ValidationContext) -> str | None:
 
 
 _SUBSCRIBER = re.compile(r"[2-7]\d{5,7}")
+
+
+# Cities whose STD code has two digits after the 0; their numbers have eight.
+_TWO_DIGIT_AREAS = frozenset({"11", "20", "22", "33", "40", "44", "79", "80"})
+_TWO_NUMBERS = re.compile(
+    r"\(?(?P<code>0[1-9]\d{1,3})\)?[\s\-/]+(?P<first>\d{6,8})\s*[/,]\s*\d{1,8}"
+)
+_WRITTEN_APART = re.compile(r"\(?(0[1-9]\d{1,3})\)?[\s\-/]+(\d[\d\s\-]*)")
+
+
+def split_area_code(value: str) -> tuple[str, str] | None:
+    """STD code and subscriber number of a full landline, or None when unclear.
+
+    Of two numbers written behind one code ("044 23456789 / 23456780") the first.
+    """
+    two = _TWO_NUMBERS.fullmatch(value.strip())
+    if two:
+        value = f"{two['code']} {two['first']}"
+    joined = re.sub(r"\D", "", value)
+    if (
+        len(joined) == 19
+        and joined[0] == "0"
+        and joined[1:3] in _TWO_DIGIT_AREAS
+        and not any(ch.isalpha() for ch in value)
+    ):
+        value = joined[:11]
+    apart = _WRITTEN_APART.fullmatch(value.strip())
+    if apart:
+        code, number = apart.group(1), re.sub(r"\D", "", apart.group(2))
+    else:
+        parsed = _phone_digits(value)
+        if parsed is None:
+            return None
+        digits = _strip_country_and_trunk(parsed[0], plus=parsed[1])
+        if len(digits) != 10 or digits[:2] not in _TWO_DIGIT_AREAS:
+            return None
+        code, number = f"0{digits[:2]}", digits[2:]
+    # Code and number always make ten digits after the 0.
+    if len(code) + len(number) != 11 or _SUBSCRIBER.fullmatch(number) is None:
+        return None
+    return code, number
 
 
 def _indian_landline(value: str, _ctx: ValidationContext) -> str | None:
@@ -136,10 +181,14 @@ def _aadhaar(value: str, _ctx: ValidationContext) -> str | None:
 
 
 _EPIC = re.compile(r"[A-Z]{3}\d{7}")
+# Cards from before the ten-character number: state/district/constituency/serial.
+_OLD_EPIC = re.compile(r"[A-Z]{2}/\d{1,3}/\d{1,3}/\d{5,7}")
 
 
 def _epic(value: str, _ctx: ValidationContext) -> str | None:
     s = strip_separators(value).upper()
+    if _OLD_EPIC.fullmatch(s):
+        return None
     if len(s) != 10:
         return "bad_length"
     return None if _EPIC.fullmatch(s) else "bad_pattern"
@@ -237,8 +286,33 @@ def parse_date(value: str) -> date | str:
         return "not_a_calendar_date"
 
 
+_DATE_SHORT = re.compile(r"(\d{1,2})\s*([/.\-])\s*(\d{1,2})\s*\2\s*(\d{2})[.,]?")
+
+
+def date_parts(value: str) -> tuple[int, int, int] | None:
+    """Day, month and the last two digits of the year; None for no real date.
+
+    "14/3/72" and "14/03/1972" give the same parts, so two pages can be compared.
+    The century of a short year is never filled in.
+    """
+    full = parse_date(value)
+    if isinstance(full, date):
+        return full.day, full.month, full.year % 100
+    short = _DATE_SHORT.fullmatch(value.strip())
+    if short is None:
+        return None
+    day, month, year = int(short[1]), int(short[3]), int(short[4])
+    try:
+        date(2000, month, day)  # a leap year: the century is unknown
+    except ValueError:
+        return None
+    return day, month, year
+
+
 def _date(value: str, _ctx: ValidationContext) -> str | None:
     """Real calendar date. Plausibility (age, ordering) is P7.4, not format."""
+    if date_parts(value) is not None:
+        return None
     parsed = parse_date(value)
     return parsed if isinstance(parsed, str) else None
 
@@ -307,11 +381,24 @@ def _ration_card(value: str, _ctx: ValidationContext) -> str | None:
     s = re.sub(r"[^0-9A-Za-z]", "", value)
     if not any(ch.isdigit() for ch in s):
         return "no_digits"
+    if len(s) == 16 and s.isdigit() and _is_payment_card(s):
+        return "payment_card"
     return None if 5 <= len(s) <= 20 else "bad_length"
+
+
+def _is_payment_card(digits: str) -> bool:
+    """The public check digit rule (Luhn) that every bank card number follows."""
+    total = 0
+    for place, ch in enumerate(reversed(digits)):
+        digit = int(ch) * (2 if place % 2 else 1)
+        total += digit - 9 if digit > 9 else digit
+    return total % 10 == 0
 
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _MAX_RATE = 60.0
+# "Rs. 5,000", "7,500/-": an amount of money, whatever its first digits say.
+_MONEY = re.compile(r"₹|\brs\b|\d,\d{2,3}|/-", re.IGNORECASE)
 
 
 def _interest_rate(value: str, _ctx: ValidationContext) -> str | None:
@@ -319,6 +406,8 @@ def _interest_rate(value: str, _ctx: ValidationContext) -> str | None:
     numbers = [float(n) for n in _NUMBER.findall(value)]
     if not numbers:
         return "no_number"
+    if _MONEY.search(value):
+        return "amount_of_money"
     return "out_of_range" if max(numbers) > _MAX_RATE else None
 
 

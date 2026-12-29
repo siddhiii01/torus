@@ -9,3 +9,6 @@ Never put customer or document data here.
   header: `pincode,office,district,state`. One row per post office; `state` must
   be in the closed list or an alias. While the file is missing, the PIN lookup
   validators fail closed (`lookup_unavailable`), so no PIN can be `confirmed`.
+- `india_std_codes.csv`: STD codes of large cities whose landline numbers have
+  eight digits (`city,std_code`). Used only when a landline was read without a
+  code; the cell always needs review.

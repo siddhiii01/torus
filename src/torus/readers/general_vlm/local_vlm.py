@@ -46,6 +46,11 @@ from torus.readers.document_vlm.local_client import (
     VlmCompletion,
     resolve_endpoint_url,
 )
+from torus.readers.general_vlm.ask_fields import (
+    ask_schema,
+    build_ask_messages,
+    parse_ask_answers,
+)
 from torus.readers.general_vlm.client import Completion
 from torus.readers.general_vlm.localization import (
     localize_page_fields as localize_page_image_fields,
@@ -178,7 +183,12 @@ class _PageReading:
         return parts
 
     def _request(self, name: str, page: Image.Image, tile: BBox) -> _Part:
-        self.say(f"{name}: Gemma is transcribing it")
+        asking = self.config.mode == "ask"
+        self.say(
+            f"{name}: Gemma is looking for {len(self.fields)} field(s)"
+            if asking
+            else f"{name}: Gemma is transcribing it"
+        )
         strips = self.config.cut == "strips"
         cut = crop_tile(page, tile)
         # White margins would only take detail away from a wide strip.
@@ -203,16 +213,23 @@ class _PageReading:
             if isinstance(self.client, LocalDocumentVlmClient):
                 extra["token_scores"] = True
             completion = self.client.complete_structured(
-                build_transcription_messages(close_ups=bool(close_ups)),
+                (
+                    build_ask_messages(self.fields, close_ups=bool(close_ups))
+                    if asking
+                    else build_transcription_messages(close_ups=bool(close_ups))
+                ),
                 image=piece,
-                schema=TRANSCRIPTION_SCHEMA,
+                schema=ask_schema(self.fields) if asking else TRANSCRIPTION_SCHEMA,
                 **extra,
             )
             if getattr(completion, "done_reason", None) == "length":
                 raise ReaderError("answer was cut off at the output-token limit")
-            items, blanks = parse_answers(
-                completion.text, getattr(completion, "tokens", ())
-            )
+            tokens = getattr(completion, "tokens", ())
+            blanks: list[TranscribedItem] = []
+            if asking:
+                items = parse_ask_answers(completion.text, self.fields, tokens)
+            else:
+                items, blanks = parse_answers(completion.text, tokens)
             located = locate_items(
                 items, self.fields, tile=tile, page_index=self.page_index
             )
@@ -235,6 +252,7 @@ class _PageReading:
                     label=i.label,
                     value=i.value,
                     piece=tile,
+                    asked_field=i.asked_field,
                     model_confidence=i.confidence,
                 )
                 for i in found

@@ -119,6 +119,7 @@ def test_reader_uses_remote_with_credentials_and_image(server: FakeServer) -> No
     assert headers["id"] == "user-1"
     assert (body["model"], body["max_tokens"]) == ("gemma-it", 77)
     assert body["stream"] is True
+    assert body["seed"] == remote_llm.SEED
     assert body["messages"][0]["content"][1]["type"] == "image_url"
     assert body["response_format"]["type"] == "json_schema"
 

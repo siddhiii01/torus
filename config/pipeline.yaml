@@ -12,6 +12,7 @@ ingest:
 
 # Page clean-up (Phase 2).
 preprocess:
+  workers: 2  # pages cleaned at the same time; the images stay identical
   orientation:
     enabled: true
   deskew:

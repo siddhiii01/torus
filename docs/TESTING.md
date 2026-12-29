@@ -149,6 +149,12 @@ settings used. It has counts and codes only.
 A run saves its progress after every page. Repeat the same command with `--resume`: pages already read
 with the same file and settings are not sent again. Pages that failed are tried again.
 
+## Read a few pages again
+
+`--pages 1,8,12` on a finished run (same file, settings and `--out`) reads only those pages again and
+updates the workbook. The other pages keep their readings. The earlier readings are saved first as
+`<name>_readings.before-<time>.json`. A new reading can also be worse: compare before keeping it.
+
 ## Faster runs
 
 In `config/pipeline.yaml` under `layout.vision_localization`: `skip_empty_pieces` (on), `close_ups`
@@ -167,3 +173,37 @@ Add `--save-images` to a run. Under `<out>/images/<file>/page_NN_<type>/`:
   model, so a value it cannot place is listed without a rectangle.
 
 These are customer documents: keep them outside the repo and delete them after use.
+
+## Trial: ask for the fields instead of copying the page
+
+`torus run <file> --template deb_v1 --out <new folder> --ask-fields` gives the model, for
+each page, the fields of that page type with their descriptions. The model first lists what
+is filled in on the page and then names the field of each answer, or none. Code accepts a
+named field only if the value passes that field's checks (and its label is not in
+`ask_not_labels`); otherwise the printed label is matched as usual. The second reader is not
+used, so no cell is confirmed. Without the switch nothing changes.
+
+- Use a separate `--out` folder, so the earlier results stay for comparison.
+- `--resume` works, but only with pages read the same way. `--second-look` is refused.
+- `torus rebuild` works on these readings too.
+- Judge it by comparing both results with the correct values: count wrong to right and
+  right to wrong. Invented values on pages without the field are the main risk.
+- Only in this mode: the best supported answer is chosen first (known label, clearly
+  read, Latin script), an identity card with another house number gets its own row, and
+  a column whose answers were all rejected shows "Not found".
+
+## Tick boxes and titles
+
+A person's title and gender are compared in the same section (`title_check` in the template). When they
+disagree, the gender is read again with `--second-look`; if it still disagrees, the cell keeps its value and its
+reason starts with `CONFLICT: the title there is ...`. An identity card whose name resembles no other name in the
+file is marked the same way. `torus rebuild` shows these notes on saved readings; a changed prompt needs a new run.
+
+Columns with `tick_choices` in the template are also measured on the page (`layout/tick_row.py`): the boxes beside
+the printed label are found and their ink compared. The measured choice is used only when exactly one box is marked
+and the neighbouring answers agree on the section; a different reading of the model is kept under `set_aside`. This
+needs Tesseract and happens while pages are read, so `torus rebuild` cannot add it to older readings.
+
+An address that follows an employer's name (`workplace_labels`) is the workplace, but only in a file that also has a
+home address. A date column stays empty when no reading is a real date, and dates are compared across pages however
+they are written ("14/3/72" and "14/03/1972"). Unsure answers from nearly empty pages are not used.

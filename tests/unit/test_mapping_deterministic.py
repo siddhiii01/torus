@@ -167,3 +167,37 @@ def test_without_llm_judgement_columns_go_to_review_direct_still_fill() -> None:
     assert row["a"].status is FieldStatus.CONFIRMED
     assert row["b"].status is FieldStatus.NEEDS_REVIEW
     assert row["b"].reason == REASON_LLM_DISABLED
+
+
+def _map(specs: list[FieldSpec], items: list[FieldObservation]) -> dict[str, object]:
+    template = TemplateConfig(id="t", version=1, fields=specs)
+    plan = plan_rows([PageOwner(page_index=0)], items, template)
+    row = LlmFieldMapper(None).map_plan(plan, template)[0]
+    return {key: cell.value for key, cell in row.items()}
+
+
+def test_a_value_that_must_pass_its_check_is_left_out_when_it_fails() -> None:
+    failed = [ValidationResult(validator_name="pan", passed=False)]
+    item = _obs(text="AB", results=failed)
+    loose = _spec("c", ["pan"])
+    assert _map([loose], [item]) == {"c": "AB"}
+    strict = loose.model_copy(update={"must_pass_checks": True})
+    assert _map([strict], [item]) == {"c": None}
+    sound = _obs(rid="r2", text="ABCPD1234E", results=[_ok("pan")])
+    assert _map([strict], [item, sound]) == {"c": "ABCPD1234E"}
+
+
+def test_area_code_goes_to_its_own_column() -> None:
+    phone = _spec("phone").model_copy(
+        update={"type": FieldType.PHONE_IN, "area_code_into": "code"}
+    )
+    specs = [_spec("code"), phone]
+    joined = _obs("phone", text="04423456789")
+    assert _map(specs, [joined]) == {"code": "044", "phone": "23456789"}
+    # A code printed in its own box is never replaced.
+    own = _obs("code", "r2", "080")
+    assert _map(specs, [joined, own]) == {"code": "080", "phone": "23456789"}
+    assert _map(specs, [_obs("phone", text="23456789")]) == {
+        "code": None,
+        "phone": "23456789",
+    }
