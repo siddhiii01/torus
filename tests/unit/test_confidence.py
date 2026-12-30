@@ -24,7 +24,7 @@ from torus.readers.general_vlm.transcription import (
 )
 from torus.service.readings import SavedPage, SavedReadings, rebuild
 
-TEMPLATE = load_config().template("deb_v1")
+TEMPLATE = load_config().template("deb_v1").model_copy(update={"leave_empty": []})
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
 REPLY = (
     '{"items": [{"label": "PIN", "value": "400 001"}, {"label": "X", "value": null}]}'

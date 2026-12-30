@@ -170,6 +170,11 @@ def build_transcription_messages(*, close_ups: bool = False) -> list[dict[str, s
                 "Copy the heading's printed words, not only its number; never name a "
                 "section yourself. When a new heading starts, use it for every "
                 "answer below it. "
+                "One printed row often holds several labels side by side: follow it "
+                "to the right edge and return each one. An address block can have a "
+                "Landmark beside its last line: always return it, with its own label. "
+                "Return every address block on the page, such as the current home, the "
+                "parents' home and the office, even when two say the same. "
                 "Handwriting in comb boxes has one character per box: join the "
                 "characters into one string, with a space where a box is left "
                 "empty between words; the box lines are not characters. For tick "
@@ -350,13 +355,27 @@ def _can_hold(field: FieldSpec, text: TranscribedText | TranscribedItem) -> bool
     value = _pin_or_text(field, text.value)
     if (
         value is None
+        or not _is_a_choice(field, value)
         or value.rstrip().endswith(":")  # a printed label
-        or (label and _normalise(value) == label)
+        or (label and _normalise(value) == label and not _is_number(value))
         or label in {_normalise(known) for known in field.ask_not_labels}
     ):
         return False
     context = ValidationContext(column_key=field.key)
     return all(r.passed for r in run_validators(field.validators, value, context))
+
+
+def _is_a_choice(field: FieldSpec, value: str) -> bool:
+    """A column with fixed choices takes nothing that names none of them."""
+    if field.type is not FieldType.ENUM or field.value_pattern is None:
+        return True
+    return re.search(rf"\b(?:{field.value_pattern})\b", value.upper()) is not None
+
+
+def _is_number(value: str) -> bool:
+    """Mostly digits: no printed label, even if the model gave it as its own."""
+    text = _compact(value)
+    return 2 * sum(ch.isdigit() for ch in text) > len(text)
 
 
 def _is_read(field: FieldSpec) -> bool:
@@ -385,7 +404,10 @@ def fields_for_item(
             and field.value_pattern_any_label
             and re.fullmatch(field.value_pattern, shape)
         ]
-        if unmistakable and all(f.type in _FREE_TEXT for f in by_label):
+        # The label of another number wins: a licence number can look like a voter's.
+        if unmistakable and all(
+            f.type in _FREE_TEXT and not f.needs_digit for f in by_label
+        ):
             return unmistakable
         return [f for f in by_label if _pin_or_text(f, value) is not None]
     return [

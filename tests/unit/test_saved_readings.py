@@ -85,7 +85,8 @@ def test_home_card_and_office_each_get_a_row(template) -> None:
         "Voter id",
         "Application form",
     ]
-    assert _column(result, "address_pincode") == ["411001", None, None]
+    # The PIN written inside the address on the card belongs to the card's row.
+    assert _column(result, "address_pincode") == ["411001", "422001", None]
     # The office phone was printed on another page: still the office row.
     assert _column(result, "landline_no") == ["2345678", None, "7654321"]
     assert _column(result, "customer_name") == ["JANE DOE"] * 3

@@ -34,7 +34,9 @@ from torus.service.readings import SavedPage, SavedReadings, readable_fields, re
 from torus.service.second_look import find_doubts, find_labels, look_twice
 
 CONFIG = load_config()
-TEMPLATE = CONFIG.template("deb_v1")
+TEMPLATE = CONFIG.template("deb_v1").model_copy(
+    update={"only_written": False, "min_model_confidence": 0.0}
+)
 TOP = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.3)
 NEXT = BBox(x0=0.0, y0=0.25, x1=1.0, y1=0.55)
 LABEL_AT = BBox(x0=0.05, y0=0.10, x1=0.12, y1=0.115)

@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from torus.config.schemas import FieldSpec
 from torus.core.types import Charset, FieldType
-from torus.mapping.rows import FieldObservation
+
+if TYPE_CHECKING:  # rows.py uses the helpers of this module
+    from torus.mapping.rows import FieldObservation
 
 NOT_APPLICABLE = frozenset({"na", "n a", "nil"})
 _CHOICES = frozenset({"yes", "no", "y", "n"})

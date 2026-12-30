@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
@@ -33,6 +34,12 @@ STD_CODES_FILE = "india_std_codes.csv"
 
 _PIN_RE = re.compile(r"[1-9][0-9]{5}")
 _WS = re.compile(r"\s+")
+BIG_CITIES_FILE = "india_big_cities.csv"
+PIN_STATES_FILE = "india_pin_states.csv"
+DISTRICTS_FILE = "india_districts.csv"
+_DISTRICT_WORDS = re.compile(r"\b(?:district|distt?|dt)\b\.?", re.IGNORECASE)
+_NEARLY_SAME = 0.92  # one letter of a long name
+_LONG_NAME = 8
 _PUNCT = re.compile(r"[.,]")
 
 
@@ -59,6 +66,123 @@ def std_codes() -> dict[str, str]:
             }
     except (OSError, KeyError) as exc:
         raise ConfigError(f"cannot read {STD_CODES_FILE}") from exc
+
+
+@dataclass(frozen=True)
+class BigCity:
+    """A city whose own PIN codes all begin with the same three digits."""
+
+    name: str
+    state: str
+    pin_prefix: str
+
+
+@lru_cache(maxsize=1)
+def big_cities() -> dict[str, BigCity]:
+    """Written name or short form -> the city."""
+    path = lookups_dir() / BIG_CITIES_FILE
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return {
+                normalise_place(row["word"]): BigCity(
+                    row["city"], row["state"], row["pin_prefix"]
+                )
+                for row in csv.DictReader(handle)
+            }
+    except (OSError, KeyError) as exc:
+        raise ConfigError(f"cannot read {BIG_CITIES_FILE}") from exc
+
+
+@lru_cache(maxsize=1)
+def _pin_states() -> dict[str, str]:
+    path = lookups_dir() / PIN_STATES_FILE
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            return {row["pin_prefix"]: row["state"] for row in csv.DictReader(handle)}
+    except (OSError, KeyError) as exc:
+        raise ConfigError(f"cannot read {PIN_STATES_FILE}") from exc
+
+
+def state_of_pin(pin: str) -> str | None:
+    """The state a PIN belongs to; None where its first digits are shared by two."""
+    if not _PIN_RE.fullmatch(pin):
+        return None
+    table = _pin_states()
+    return table.get(pin[:3], table.get(pin[:2], "")) or None
+
+
+def is_pin_area(text: str) -> bool:
+    """False when no post office has a PIN with these first digits."""
+    pin = re.sub(r"\s", "", text)
+    return bool(_PIN_RE.fullmatch(pin)) and (
+        pin[:3] in _pin_states() or pin[:2] in _pin_states()
+    )
+
+
+@lru_cache(maxsize=1)
+def _districts() -> dict[str, list[tuple[str, str]]]:
+    """Name by its sound -> (district, official state)."""
+    path = lookups_dir() / DISTRICTS_FILE
+    found: dict[str, list[tuple[str, str]]] = {}
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                state = known_states().canonical(row["state"])
+                if state is None:
+                    raise ConfigError(f"{DISTRICTS_FILE}: state not in closed list")
+                entry = (row["district"], state)
+                found.setdefault(_sound(row["district"]), []).append(entry)
+    except (OSError, KeyError) as exc:
+        raise ConfigError(f"cannot read {DISTRICTS_FILE}") from exc
+    return found
+
+
+def _sound(name: str) -> str:
+    """Letters only, without the spellings that differ from paper to paper."""
+    text = re.sub(r"[^a-z]", "", name.casefold())
+    for written, plain in (("th", "t"), ("ee", "i"), ("oo", "u"), ("w", "v")):
+        text = text.replace(written, plain)
+    return re.sub(r"(.)\1", r"\1", text)
+
+
+def district_named(text: str, state: str | None) -> str | None:
+    """The district this text names, and nothing else; None for any other place.
+
+    A long name may differ by one letter, but only inside a known state.
+    """
+    said = _sound(_DISTRICT_WORDS.sub(" ", text))
+    if not said:
+        return None
+    official = known_states().canonical(state) if state else None
+    if state and official is None:
+        return None
+    exact = [d for d, s in _districts().get(said, []) if official in (None, s)]
+    if exact or official is None or len(said) < _LONG_NAME:
+        return exact[0] if exact else None
+    close = [
+        district
+        for sound, entries in _districts().items()
+        for district, where in entries
+        if where == official
+        and len(sound) >= _LONG_NAME
+        and SequenceMatcher(None, said, sound).ratio() >= _NEARLY_SAME
+    ]
+    return close[0] if len(close) == 1 else None
+
+
+def state_of_district(text: str) -> str | None:
+    """The state of the district this text names, when only one state has it."""
+    said = _sound(_DISTRICT_WORDS.sub(" ", text))
+    states = {state for _, state in _districts().get(said, [])} if said else set()
+    if len(states) != 1:
+        return None
+    small = {"and", "of"}
+    return " ".join(w if w in small else w.capitalize() for w in states.pop().split())
+
+
+@lru_cache(maxsize=1)
+def known_states() -> StateList:
+    return load_state_list()
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,8 @@ title_check:
   labels: [Title, Salutation]
   titles: {Mr: Male, Shri: Male, Sri: Male, Mrs: Female, Ms: Female, Miss: Female, Smt: Female, Kumari: Female}
 # A clearly read address block under these headings gets its own row.
-address_row_sections: [office]
+address_row_sections: [office, parent, parents]
+same_address_words: [above, same as, as per]
 # An address under one of these labels is the workplace's, whatever its heading was
 # read as. Only in a file that also has a home address, so a firm's own form is safe.
 workplace_labels: [Company Name, Name of Company, Name of the Company, Employer Name, Name of Employer, Name of the Employer, Organisation Name, Name of Organisation]
@@ -29,8 +30,9 @@ main_address_words: [residence, residential, permanent, home]
 address_row_page_types: [id_card]
 address_type_codes: {main: H, office: W}
 # Whole values that are form wording, not an answer.
-never_answers: ["Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)",
+never_answers: ["Middle", "Middle class", "Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)",
   # printed words for a role, never a name
+  "Guarantees signed", "Taxes under dispute outstanding",
   "Borrower", "Borrower(s)", "Borrowers", "The Borrower", "The Borrower(s)", "Co-borrower", "Applicant", "Co-applicant", "Guarantor"]
 # Lists and printed terms: anything read there is only noted for review.
 review_only_page_types: [checklist, brochure_terms]
@@ -38,13 +40,13 @@ other_source_text: Other page
 document_kinds:
   - {id: application, page_types: [application_form, form_continuation], source_text: Application form}
   - {id: voter_card, page_types: [id_card], words: [election commission, elector, voter], number_field: voter_id, source_text: Voter id}
-  - {id: ration_card, page_types: [id_card], words: [ration card, family card, ration], number_field: ration_card, source_text: Ration card}
+  - {id: ration_card, page_types: [id_card], words: [ration card, family card, household card, ration, head of family], headings: [household card], number_field: ration_card, source_text: Ration card}
   - {id: driving_licence, page_types: [id_card], words: [driving licence, driving license], number_field: dl_no, source_text: DL}
   - {id: pan_card, page_types: [id_card], words: [income tax department, permanent account number], number_field: pan, source_text: Pan card}
   - {id: aadhaar_card, page_types: [id_card], words: [aadhaar, unique identification authority], number_field: aadhaar_no, source_text: Aadhaar card}
   - {id: passport, page_types: [id_card], words: [passport], number_field: passport, source_text: Passport}
   - {id: passbook, page_types: [bank_statement], words: [passbook, pass book], source_text: Passbook}
-  - {id: sanction_ticket, page_types: [sanction_letter], words: [sanction ticket], source_text: Sanction ticket, code: ST}
+  - {id: sanction_ticket, page_types: [sanction_letter], words: [sanction ticket, date of the sanction disbursement, documents to be executed], source_text: Sanction ticket, code: ST}
   - {id: sanction_letter, page_types: [sanction_letter], words: [sanction letter], source_text: Sanction letter, code: SL}
   - {id: sanction_advice, page_types: [sanction_letter], words: [sanction advice], source_text: Sanction advice, code: SA}
   - {id: promissory_note, page_types: [promissory_note], source_text: DPN, code: DPN}
@@ -64,7 +66,27 @@ found_labels:
   ration_card: Ration card
   dob: Dob
 door_number_first: [address_line1, address_line2]
-repeat_on_address_rows: [customer_name, person_name, gender]
+same_person_names: [customer_name, person_name]
+repeat_on_address_rows: [customer_name, person_name, gender, constitution, customer_type]
+# Write only what is read, clearly, in the column's own section; work nothing out.
+only_written: true
+min_model_confidence: 0.5
+# Read, but not written until the client confirms the rule: remove a name to fill it.
+leave_empty: [business_type, business_industry_type, business_category]
+# One address is checked as a whole: its PIN must fit its state, a missing state or
+# city follows from the PIN, and the landmark is added to the last line.
+# With only_written nothing follows from another part; only the lines are laid out.
+address_parts:
+  lines: [address_line1, address_line2, address_line3]
+  city: address_city
+  state: address_state
+  pin: address_pincode
+  std_code: std_code
+  landline: landline_no
+  city_is_district: true
+  street_words: [road, rd, street, st, lane, marg, salai, theru, cross, main, gali, sarani]
+  landmark_words: [near, nr, opp, opposite, behind, beside, next to]
+  landmark_labels: [Landmark, Land Mark, Nearest Landmark, Near Landmark]
 
 row_key:
   primary:
@@ -134,7 +156,8 @@ fields:
     excel_col: 1
     description: |-
       MEANING: The bank's loan account number (LAN) of this file. One number identifies the whole file.
-      HOW IT IS FILLED: By rule, from the name of the PDF file. It is not read from a page.
+      WHERE IT IS PRINTED: On loan papers, at the top of the application form ("Application Details": "Bank / Institution Reference No"), on the sanction document ("LOAN NO"), under "A. General Details" of the agreement ("CBS No.") and on a renewal letter to the borrower ("Your Loan / KCC / OCC / OD / CC account"). A credit card form does not print it.
+      HOW IT IS FILLED: By rule, from the name of the PDF file. When a page prints the same number, the cell is confirmed.
       NOT: The savings account number, card number, application number or customer ID printed inside the document.
       FORMAT: Digits only, 8 to 19 of them.
       IF MISSING: When the file name is not such a number, leave it empty for a person.
@@ -312,44 +335,54 @@ fields:
     excel_col: 9
     description: |-
       MEANING: The legal form of the customer: Individual, Proprietorship Firm, Partnership Firm, LLP or Corporate (company). "Individual" is a private person.
-      HOW IT IS FILLED: By the team. The engine does not fill it.
-      NOT: The kind of business (see Business Type) or the person's role in the loan (see Customer Type).
-      IF MISSING: Always leave it empty.
+      WHERE TO LOOK: "Constitution" on the first page of a loan application form, in the business or unit details near the borrower's name. A credit card form has no such box.
+      HOW TO CHOOSE: Take the word written or ticked for this customer.
+      NOT: "Company Type" on a credit card form: that is the employer's. Not the kind of business (see Business Type) or the person's role in the loan (see Customer Type). Not the word in a printed clause such as "change in constitution".
+      FORMAT: One of the five answers.
+      IF MISSING: Choose none. For a customer with a gender or a date of birth the engine then writes Individual, for a person to check.
     type: enum
     charset: any
-    validators: []
-    look_in: []
+    validators: [short_text]
+    # On a card form these describe the employer.
+    ask_not_labels: [Type of Organisation, Organisation Type, Company Type, Type of Company]
+    look_in: [application_form, form_continuation]
     cardinality: per_person
     critical: false
-    match: exact
-    passthrough: true
+    match: normalised
+    passthrough: false
+    value_pattern: "INDIVIDUAL|PROPRIETORSHIP|PARTNERSHIP|LLP|LIMITED LIABILITY PARTNERSHIP|PRIVATE LIMITED|PUBLIC LIMITED|CORPORATE"
+    if_empty: {value: Individual, when_any: [gender, dob]}
+    output:
+      value_map:
+        individual: Individual
+        proprietorship: Prop Firm
+        partnership: Partnership Firm
+        limited liability partnership: LLP
+        private limited: Corporate
+        public limited: Corporate
+        corporate: Corporate
     pdf_labels:
-      - "Company Type"
-      - "Proprietorship"
-      - "Partnership"
-      - "Private Ltd. Company"
-      - "HUF"
+      - "Constitution"
+      - "Type of Constitution"
+      - "Constitution of the Borrower"
 
   - key: customer_type
     excel_header: "Customer Type ( Coapplicant/Borrower /Partner/Promoter  Guarantor/ Co Gur"
     excel_col: 10
     description: |-
       MEANING: The role of this row's person in the loan: Borrower (took the loan), Co-applicant (took it together with the borrower), Partner or Promoter (owner in the borrowing firm), Guarantor or Co-guarantor (promised to pay if the borrower does not).
-      HOW IT IS FILLED: By the team. The engine does not fill it.
+      HOW IT IS FILLED: By rule. The engine writes rows for the main applicant only, and that person is the Borrower. It is not read from a page.
       NOT: The person's job title, such as manager or director.
-      IF MISSING: Always leave it empty.
+      IF MISSING: Empty when no customer name was found.
     type: enum
     charset: any
     validators: []
     look_in: []
     cardinality: per_person
     critical: false
-    match: exact
-    passthrough: true
-    pdf_labels:
-      - "Designation"
-      - "Designation of Applicant"
-      - "Job Title (Applicant's Designation)"
+    match: normalised
+    passthrough: false
+    if_empty: {value: Borrower, when_any: [customer_name, person_name]}
 
   - key: tcmbr_code
     excel_header: "TCMBR CODE"
@@ -406,6 +439,7 @@ fields:
     charset: any
     validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: [District]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -435,6 +469,7 @@ fields:
     charset: any
     validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: [District]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -444,15 +479,14 @@ fields:
       - "Address 2"
       - "Street Name"
       - "Locality"
-      - "Landmark"
 
   - key: address_line3
     excel_header: "Address_LINE3"
     excel_col: 15
     description: |-
-      MEANING: The third part of the same address: normally the area, locality or village, or a landmark such as "near ..." or "opposite ...".
-      WHERE TO LOOK: In the same address block as lines 1 and 2: "Address 3", "Locality", "Area", "Village" or "Landmark", also in an Indian language. A box called "Place" counts only when it belongs to this person's address, not beside a signature or date.
-      HOW TO CHOOSE: Continue where line 2 stops. If one answer only repeats the city and another gives an area or a landmark, take the area or landmark.
+      MEANING: The third part of the same address: the area, locality or village, and also the landmark such as "near ..." or "opposite ...". An address can have both: then both belong here, as two separate answers.
+      WHERE TO LOOK: In the same address block as lines 1 and 2: "Address 3", "Locality", "Area", "Village" and "Landmark", also in an Indian language. The landmark often stands in the same row, to the right of the area, or in a row of its own: look for it in every address, on any kind of form. A box called "Place" counts only when it belongs to this person's address, not beside a signature or date.
+      HOW TO CHOOSE: Continue where line 2 stops. If one answer only repeats the city and another gives an area or a landmark, take the area or landmark. When both an area and a landmark are written for this address, the engine writes the area, a comma and then the landmark.
       NOT: The city, state or PIN code: they have their own columns. Not a repeat of line 1 or 2, and not text from another address.
       FORMAT: As written.
       IF MISSING: Choose none. Many addresses have only two lines.
@@ -460,6 +494,7 @@ fields:
     charset: any
     validators: [address_text]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: [District]
     cardinality: per_address
     critical: false
     match: fuzzy
@@ -479,11 +514,12 @@ fields:
       HOW TO CHOOSE: Take the state written for this address.
       NOT: The state of another address, of the bank branch or of the issuing office. Not "state" in the sense of condition, and not a city or district.
       FORMAT: The name or its usual short form, for example TN for Tamil Nadu.
-      IF MISSING: Choose none. Do not work it out from the city.
+      IF MISSING: Choose none. The engine works it out from the PIN code or the city, for a person to check.
     type: text
     charset: letters
     validators: [indian_state]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: [District]
     cardinality: per_address
     critical: false
     match: normalised
@@ -743,6 +779,7 @@ fields:
     charset: any
     validators: [email]
     look_in: [application_form, form_continuation, verification_report]
+    expected_pages_only: true
     cardinality: per_person
     critical: false
     match: normalised
@@ -899,6 +936,7 @@ fields:
     needs_digit: true
     pdf_labels:
       - "Driving Licence No:"
+      - "Driving Licence Number"
       - "DL No"
       - "Driving License No"
       - "Licence No"
@@ -1234,6 +1272,7 @@ fields:
     validators: [date]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     ask_not_labels: ["", Date, Dated, Dt]
+    best_documents: [sanction_ticket, sanction_letter, sanction_advice]
     cardinality: per_pack
     critical: false
     match: normalised
@@ -1483,6 +1522,8 @@ fields:
     type: text
     charset: any
     validators: [interest_rate]
+    must_pass_checks: true
+    min_model_confidence: 0.5
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     ask_not_labels: [""]
     cardinality: per_pack
@@ -1515,6 +1556,7 @@ fields:
     output: {not_found_text: "Not found"}
     derived: evidence_page
     derived_from: roi
+    best_documents: [sanction_ticket, sanction_letter, sanction_advice]
 
 
   - key: page_count

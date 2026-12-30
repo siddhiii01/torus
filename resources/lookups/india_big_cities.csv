@@ -1,0 +1,20 @@
+word,city,state,pin_prefix
+delhi,Delhi,Delhi,110
+new delhi,New Delhi,Delhi,110
+n delhi,New Delhi,Delhi,110
+kolkata,Kolkata,West Bengal,700
+calcutta,Kolkata,West Bengal,700
+kol,Kolkata,West Bengal,700
+cal,Kolkata,West Bengal,700
+chennai,Chennai,Tamil Nadu,600
+madras,Chennai,Tamil Nadu,600
+ch,Chennai,Tamil Nadu,600
+che,Chennai,Tamil Nadu,600
+mumbai,Mumbai,Maharashtra,400
+bombay,Mumbai,Maharashtra,400
+mum,Mumbai,Maharashtra,400
+bangalore,Bangalore,Karnataka,560
+bengaluru,Bengaluru,Karnataka,560
+blr,Bangalore,Karnataka,560
+hyderabad,Hyderabad,,500
+hyd,Hyderabad,,500

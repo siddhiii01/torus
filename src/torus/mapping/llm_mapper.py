@@ -40,6 +40,7 @@ from torus.mapping.answers import (
 )
 from torus.mapping.answers import words as _words
 from torus.mapping.deterministic import decide_direct
+from torus.mapping.english import NOTE_BY_SOUND, OTHER_SCRIPT
 from torus.mapping.llm_client import JsonLlmClient
 from torus.mapping.rows import (
     MAIN_ADDRESS_GROUP,
@@ -87,7 +88,6 @@ _GUESS = 0.3
 _SURE = 0.5  # below this the model itself doubts a character
 _KNOWN_LABEL = 0.88
 _IN_BRACKETS = re.compile(r"\([^)]*\)")
-_OTHER_SCRIPT = re.compile(r"[\u0900-\u0dff]")  # the scripts of India
 _CITY_NUMBER_DIGITS = 8  # a two-digit area code leaves eight digits
 _MOBILE_DIGITS = 10  # without +91
 _SAME_STREET = 0.75  # more alike than this: the street was read twice
@@ -96,8 +96,8 @@ _STREET_LETTERS = 3
 _DOOR_NUMBER = re.compile(
     r"(?P<door>(?:(?:door|flat|plot|house|d|h)?\.?\s*no\s*[.:\-]*\s*|#\s*)?"
     r"(?:[a-z]{1,2}-)?\d+(?:[a-z](?![a-z]))?"
-    r"(?:\s?[/\-]\s?(?:\d+[a-z]?|[a-z])(?![a-z0-9]))*)"
-    r"(?!\s*(?:st|nd|rd|th)\b)[\s,;:]+(?P<street>.+)",
+    r"(?:\s?[/\-&]\s?(?:\d+[a-z]?|[a-z])(?![a-z0-9]))*)"
+    r"(?!\s*(?:st|nd|rd|th)\b)(?:[\s,;:]+|\s*[\-.]\s+)(?P<street>.+)",
     re.IGNORECASE | re.DOTALL,
 )
 _SAME_NAME_WORD = 0.7  # one word this alike: the same person, badly read
@@ -106,6 +106,7 @@ _MIN_READINGS_TO_COMPARE = 3
 _TOKEN = re.compile(r"\w+")
 _NUMBER = re.compile(r"\d{6,}")
 _MIN_WITNESS_PAGES = 2  # one page can repeat its own misreading
+_MISREAD_DIGITS = 2  # of a landline
 
 _SYSTEM_PROMPT = (
     "You map candidate values read from documents onto spreadsheet columns. "
@@ -217,8 +218,28 @@ class LlmFieldMapper:
                 row = {**row, **{k: first[k] for k in template.repeat_on_address_rows}}
             rows.append(row)
         numbers = _numbers_by_page(page_texts or {})
+        dates = _dates_by_page(page_texts or {})
+        first_person = plan.rows[0].person_index if plan.rows else None
+        rows = [
+            _person_before_business(row, template)
+            if planned.person_index == first_person
+            else row
+            for row, planned in zip(rows, plan.rows, strict=True)
+        ]
         return [
-            _door_number_first(_agree_with_pages(row, template, numbers), template)
+            _door_number_first(
+                _full_name(
+                    _only_what_was_read(
+                        row,
+                        _year_of_pages(
+                            _agree_with_pages(row, template, numbers), template, dates
+                        ),
+                        template,
+                    ),
+                    template,
+                ),
+                template,
+            )
             for row in rows
         ]
 
@@ -244,6 +265,9 @@ class LlmFieldMapper:
                 chosen[spec.key], notes[spec.key] = _prefer(
                     spec, template, found, filler, own_block=own_block
                 )
+                if _read_unsurely(chosen[spec.key], template.min_model_confidence):
+                    chosen[spec.key] = []
+                    notes[spec.key] = "NOT USED, READ UNSURELY: " + _listing(found)
         read = row.values
         row = row.model_copy(update={"values": {**row.values, **chosen}})
         for spec in template.scored_fields():
@@ -253,6 +277,16 @@ class LlmFieldMapper:
                 spec, candidates, _support(spec, template, found_all, filler)
             )
             if conflict is not None:
+                # Names differ in spelling only too often: those a person compares.
+                if template.only_written and spec.type is not FieldType.NAME:
+                    conflict = conflict.model_copy(
+                        update={
+                            "value": None,
+                            "status": FieldStatus.NEEDS_REVIEW,
+                            "confidence": 0.0,
+                            "evidence": [],
+                        }
+                    )
                 direct[spec.key] = conflict
                 continue
             decided = decide_direct(spec, candidates)
@@ -294,7 +328,13 @@ class LlmFieldMapper:
                 _place_further_values(spec, template, read, result, filler, own_block)
         for spec in fields:
             if spec.area_code_into is not None:
-                _split_off_area_code(spec, spec.area_code_into, read, result)
+                _split_off_area_code(
+                    spec,
+                    spec.area_code_into,
+                    read,
+                    result,
+                    from_city=not template.only_written,
+                )
         for spec in fields:
             result[spec.key] = _in_client_words(spec, result[spec.key])
         return result
@@ -338,6 +378,39 @@ def _empty(key: str, unassigned_reason: str | None) -> FieldValue:
     )
 
 
+def _read_unsurely(chosen: Sequence[FieldObservation], limit: float) -> bool:
+    """Whether no reading of the chosen value reaches the template's limit.
+
+    Asked after the choice: a weaker answer must not step in for an unsure one.
+    """
+    known = [i.model_confidence for i in chosen if i.model_confidence is not None]
+    return len(known) == len(chosen) > 0 and max(known) < limit
+
+
+def contested(old: FieldValue, new: FieldValue) -> FieldValue:
+    """An empty cell where other places in the file say something else."""
+    note = f"NOT SURE, LEFT EMPTY: read as {old.value}, elsewhere {new.value}"
+    return old.model_copy(
+        update={
+            "value": None,
+            "status": FieldStatus.NEEDS_REVIEW,
+            "confidence": 0.0,
+            "evidence": [],
+            "reason": f"{note}; {old.reason}" if old.reason else note,
+        }
+    )
+
+
+def _only_what_was_read(before: Row, after: Row, template: TemplateConfig) -> Row:
+    """With ``only_written`` a correction from other pages empties the cell."""
+    if not template.only_written:
+        return after
+    return {
+        key: contested(before[key], cell) if cell.value != before[key].value else cell
+        for key, cell in after.items()
+    }
+
+
 def _prefer(
     spec: FieldSpec,
     template: TemplateConfig,
@@ -349,7 +422,7 @@ def _prefer(
     """The main observations, and a note naming every value left out of the cell."""
 
     def secondary(item: FieldObservation) -> bool:
-        return not own_block and _is_secondary(item, template, spec)
+        return not own_block and is_secondary(item, template, spec)
 
     settled, looked = _settle_second_looks(spec, found)
     answers = [
@@ -360,13 +433,24 @@ def _prefer(
         and not (spec.expected_pages_only and _is_elsewhere(spec, item))
     ]
     if not answers:
-        return [], "NOT USED: " + _listing(found)
+        doubts = dict.fromkeys(item.doubt for item in found if item.doubt)
+        why = f" ({'; '.join(d for d in doubts if d)})" if doubts else ""
+        return [], f"NOT USED{why}: " + _listing(found)
+    # A card often repeats an answer in the local script: the sheet is in English.
+    answers = [item for item in answers if _in_english(item)] or answers
     kept = [item for item in answers if not secondary(item)]
+    if spec.cardinality is Cardinality.PER_PERSON:
+        plain = spec.model_copy(update={"own_sections": []})
+        kept = _under_a_heading(
+            kept, lambda item: not is_secondary(item, template, plain)
+        )
     note = looked
     strict = spec.model_copy(update={"own_sections": []})
     if not kept or (
-        not own_block and all(_is_secondary(item, template, strict) for item in kept)
+        not own_block and all(is_secondary(item, template, strict) for item in kept)
     ):
+        if template.only_written:
+            return [], "NOT USED, FROM ANOTHER SECTION: " + _listing(found)
         kept = kept or answers
         sections = sorted({item.section_id or "" for item in answers})
         only = f"ONLY IN SECTION {', '.join(sections)}: may not be the applicant's"
@@ -379,7 +463,27 @@ def _prefer(
     fitting = [item for item in kept if fits_field(spec, item.text)]
     if not fitting and (spec.type in _SHAPED_TYPES or spec.min_digits):
         return [], "NOT USED: " + _listing(found)
+    if not fitting and spec.needs_digit:
+        # "Applied for" tells something; the printed name of the number does not.
+        kept = [
+            item
+            for item in kept
+            if is_written_remark(item.text)
+            and not _is_known_label(item.text, spec)
+            and _compact(item.text) != _compact(item.pdf_label or "")
+        ]
+        if not kept:
+            return [], "NOT USED: " + _listing(found)
     kept = fitting or kept
+    if spec.min_model_confidence:
+        kept = [
+            item
+            for item in kept
+            if item.model_confidence is None
+            or item.model_confidence >= spec.min_model_confidence
+        ]
+        if not kept:
+            return [], "NOT USED, READ UNSURELY: " + _listing(found)
     if spec.type in _SHAPED_TYPES:
         # Failed its check and the model was guessing: an empty cell is better.
         sound = [
@@ -414,6 +518,9 @@ def _prefer(
         kept = _trusted(spec, kept)
     if spec.type is FieldType.PHONE_IN:  # a number both looks read alike is safest
         kept = _read_alike_twice(kept) or kept
+        if spec.area_code_into is not None:
+            # Where eight digits were read, a shorter number lost one of them.
+            kept = [i for i in kept if _landline_digits(i.text) >= 8] or kept
     # A page type the column expects beats a stray label anywhere else.
     kept = [
         item
@@ -451,6 +558,10 @@ def _prefer(
         spec, kept, [item for item in answers if own_block or not secondary(item)]
     )
     note = "; ".join(filter(None, [note, why]))
+    if kept and kept[0].written_as is not None:
+        note = "; ".join(
+            filter(None, [f"{NOTE_BY_SOUND}; READ AS: {kept[0].written_as}", note])
+        )
     if kept and kept[0].doubt is not None:
         note = "; ".join(filter(None, [f"CONFLICT: {kept[0].doubt}", note]))
     main = {_normalise(item.text) for item in kept}
@@ -460,25 +571,56 @@ def _prefer(
     return kept, note
 
 
+def _in_english(item: FieldObservation) -> bool:
+    return item.written_as is None and not OTHER_SCRIPT.search(item.text)
+
+
+def _under_a_heading(
+    kept: list[FieldObservation], applicants: Callable[[FieldObservation], bool]
+) -> list[FieldObservation]:
+    """Of one label printed twice on a page, the answer whose heading was read.
+
+    The heading of a block can be missed ("Add-on card"). Then nobody knows whose
+    answer it is, while the other one stands under a heading of the applicant.
+    """
+
+    def place(item: FieldObservation) -> tuple[int, str]:
+        return item.page_index, _words(item.pdf_label or "")
+
+    headed = {
+        place(item)
+        for item in kept
+        if item.section_id not in _NO_HEADING and applicants(item)
+    }
+    return [
+        item
+        for item in kept
+        if item.section_id not in _NO_HEADING or place(item) not in headed
+    ]
+
+
+def _landline_digits(text: str) -> int:
+    parts = split_area_code(text)
+    return len(parts[1] if parts else _compact(text))
+
+
 def _trusted(spec: FieldSpec, kept: list[FieldObservation]) -> list[FieldObservation]:
     """Of answers the model named the field for, the ones with the best support.
 
     It names a field more easily than a printed label does. So each of these comes
-    first where there is one: text in Latin letters (a card often repeats it in the
-    local script), a label that is also in our own list, and a clearly read answer.
+    first where there is one: a label that is also in our own list, and a clearly
+    read answer.
     """
     preferred: tuple[Callable[[FieldObservation], bool], ...] = (
-        lambda item: not _OTHER_SCRIPT.search(item.text),
         lambda item: _is_known_label(item.pdf_label or "", spec),
         lambda item: item.model_confidence is None or item.model_confidence >= _SURE,
     )
-    for good in preferred[:2]:
-        kept = [item for item in kept if good(item)] or kept
-    if spec.type is FieldType.ADDRESS and preferred[1](kept[0]):
+    kept = [item for item in kept if preferred[0](item)] or kept
+    if spec.type is FieldType.ADDRESS and preferred[0](kept[0]):
         # "Landmark" is another part of an address, not a surer "Address 2".
         ranks = [_label_rank(item.pdf_label or "", spec.synonyms) for item in kept]
         kept = [i for i, rank in zip(kept, ranks, strict=True) if rank == min(ranks)]
-    return [item for item in kept if preferred[2](item)] or kept
+    return [item for item in kept if preferred[1](item)] or kept
 
 
 def _is_known_label(label: str, spec: FieldSpec) -> bool:
@@ -673,7 +815,7 @@ def _made_up(item: FieldObservation) -> bool:
     )
 
 
-def _is_secondary(
+def is_secondary(
     item: FieldObservation, template: TemplateConfig, spec: FieldSpec
 ) -> bool:
     """About another person or place, by its section heading or its own label."""
@@ -727,7 +869,7 @@ def _place_further_values(
             not free
             or item.doubtful_page
             or item.off_route
-            or (not own_block and _is_secondary(item, template, strict))
+            or (not own_block and is_secondary(item, template, strict))
             or not _is_answer(item, template, filler)
             or not item.validator_results
             or not all(check.passed for check in item.validator_results)
@@ -755,6 +897,8 @@ def _split_off_area_code(
     code_key: str,
     read: Mapping[str, Sequence[FieldObservation]],
     result: Row,
+    *,
+    from_city: bool,
 ) -> None:
     """Write "044-23456789" as STD code and number; the note keeps what was read.
 
@@ -783,7 +927,7 @@ def _split_off_area_code(
             ):
                 parts, evidence = other, [_evidence(item)]
                 break
-    if parts is None and not result[code_key].value:
+    if parts is None and not result[code_key].value and from_city:
         _area_code_of_city(spec, code_key, result)
     if parts is not None and not result[code_key].value:
         result[code_key] = FieldValue(
@@ -828,10 +972,138 @@ def _numbers_by_page(page_texts: Mapping[int, Sequence[str]]) -> dict[str, set[i
     return pages
 
 
+def _dates_by_page(
+    page_texts: Mapping[int, Sequence[str]],
+) -> dict[tuple[int, int, int], dict[int, str]]:
+    """Every date written anywhere, with the pages it is on and its writing."""
+    found: dict[tuple[int, int, int], dict[int, str]] = {}
+    for page, texts in page_texts.items():
+        for text in texts:
+            parts = date_parts(text)
+            if parts is not None:
+                found.setdefault(parts, {}).setdefault(page, text.strip())
+    return found
+
+
+def _year_of_pages(
+    row: Row,
+    template: TemplateConfig,
+    dates: Mapping[tuple[int, int, int], Mapping[int, str]],
+) -> Row:
+    """A date with one odd digit in the year takes the year other pages agree on.
+
+    Only the same day and month count: papers signed a day apart are two dates.
+    """
+    updated = dict(row)
+    for spec in template.scored_fields():
+        cell = row.get(spec.key)
+        if spec.type is not FieldType.DATE or cell is None or not cell.value:
+            continue
+        own = date_parts(cell.value)
+        if own is None or len(dates.get(own, {})) > 1:
+            continue
+        rivals = [
+            (len(pages), parts)
+            for parts, pages in dates.items()
+            if parts[:2] == own[:2]
+            and len(pages) >= _MIN_WITNESS_PAGES
+            and edit_distance(f"{parts[2]:02d}", f"{own[2]:02d}") == 1
+        ]
+        if len(rivals) != 1:
+            continue
+        pages = dates[rivals[0][1]]
+        seen = ", ".join(str(page + 1) for page in sorted(pages))
+        text = max(pages.values(), key=lambda t: len(_compact(t)))
+        note = f"READ THE SAME ON {len(pages)} PAGES ({seen}); READ AS: {cell.value}"
+        updated[spec.key] = cell.model_copy(
+            update={
+                "value": text,
+                "status": FieldStatus.NEEDS_REVIEW,
+                "reason": f"{cell.reason}; {note}" if cell.reason else note,
+            }
+        )
+    return updated
+
+
+def _person_before_business(row: Row, template: TemplateConfig) -> Row:
+    """The borrower's own name, where another kind of name was taken for it.
+
+    ``same_person_names`` lists the columns, the one to correct first. It changes
+    only when its answer stands beside a label that is not one of a person's name
+    ("Name of the unit") and the other column's answer does stand beside one. A
+    business stays when no person was read.
+    """
+    if len(template.same_person_names) < 2:
+        return row
+    first, *others = template.same_person_names
+    specs = [s for k in template.same_person_names if (s := template.field(k))]
+
+    def beside_a_persons_label(cell: FieldValue) -> bool:
+        return any(
+            _is_known_label(e.pdf_label or "", spec)
+            for e in cell.evidence
+            for spec in specs
+        )
+
+    cell = row[first]
+    if cell.value and (beside_a_persons_label(cell) or not cell.evidence):
+        return row
+    own = _words(cell.value or "").split()
+    for key in others:
+        other = row[key]
+        if (
+            not other.value
+            or not beside_a_persons_label(other)
+            or not all(check.passed for check in other.validator_results)
+        ):
+            continue
+        if any(
+            SequenceMatcher(None, a, b).ratio() >= _SAME_NAME_WORD
+            for a in own
+            for b in _words(other.value).split()
+        ):
+            return row  # the same person, written in another way
+        note = "THE PERSON'S NAME, FROM THE OTHER NAME COLUMN"
+        if cell.value:
+            note = f"{note}; READ AS: {cell.value}"
+        moved = other.model_copy(
+            update={
+                "column_key": first,
+                "status": FieldStatus.NEEDS_REVIEW,
+                "reason": f"{note}; {cell.reason}" if cell.reason else note,
+            }
+        )
+        return {**row, first: moved}
+    return row
+
+
+def _full_name(row: Row, template: TemplateConfig) -> Row:
+    """A name read without its initials takes the other column's fuller writing."""
+    updated = dict(row)
+    names = {k: row[k] for k in template.same_person_names if row[k].value}
+    for key, cell in names.items():
+        own = Counter(_words(cell.value or "").split())
+        for other in names.values():
+            full = Counter(_words(other.value or "").split())
+            more = full - own
+            if own - full or not more or any(len(word) > 1 for word in more):
+                continue
+            note = f"WITH THE INITIALS; READ AS: {cell.value}"
+            updated[key] = other.model_copy(
+                update={
+                    "column_key": key,
+                    "status": FieldStatus.NEEDS_REVIEW,
+                    "reason": f"{note}; {cell.reason}" if cell.reason else note,
+                }
+            )
+            break
+    return updated
+
+
 def _agree_with_pages(
     row: Row, template: TemplateConfig, numbers: Mapping[str, set[int]]
 ) -> Row:
-    """A phone number one digit away from one that other pages agree on takes it.
+    """A phone number a digit or two from one that other pages agree on takes it.
 
     The pages must be at least two and more than those with the first reading. The
     new value was read as it is, and the first one stays in the note.
@@ -846,7 +1118,11 @@ def _agree_with_pages(
             (
                 (len(pages), number)
                 for number, pages in numbers.items()
-                if len(number) == len(own) and edit_distance(number, own) == 1
+                if len(number) == len(own)
+                and 1
+                <= edit_distance(number, own)
+                # Two mobiles of one family can be this close; landlines are not.
+                <= (1 if len(own) >= _MOBILE_DIGITS else _MISREAD_DIGITS)
             ),
             reverse=True,
         )
@@ -869,6 +1145,12 @@ def _agree_with_pages(
     return updated
 
 
+def _is_landmark(cell: FieldValue, template: TemplateConfig) -> bool:
+    parts = template.address_parts
+    labels = {_compact(x) for x in parts.landmark_labels} if parts else set()
+    return any(_compact(e.pdf_label or "") in labels for e in cell.evidence)
+
+
 def _door_number_first(row: Row, template: TemplateConfig) -> Row:
     """Move the street behind a door number to the next address column.
 
@@ -889,6 +1171,26 @@ def _door_number_first(row: Row, template: TemplateConfig) -> Row:
         joined = old
     else:
         joined = f"{street}, {old}" if old else street
+        last_key = template.address_parts.lines[-1] if template.address_parts else ""
+        if old and last_key in row and last_key != next_key:
+            last = row[last_key]
+            if not last.value:
+                # The lines are number, street and area: each moves on by one.
+                joined = street
+                area = following.model_copy(update={"column_key": last_key})
+                row = {**row, last_key: area}
+            elif _is_landmark(last, template):
+                joined = street
+                note = f"WITH THE LANDMARK; READ AS: {last.value}"
+                area = last.model_copy(
+                    update={
+                        "value": f"{old}, {last.value}",
+                        "status": FieldStatus.NEEDS_REVIEW,
+                        "evidence": [*following.evidence, *last.evidence],
+                        "reason": f"{last.reason}; {note}" if last.reason else note,
+                    }
+                )
+                row = {**row, last_key: area}
 
     def noted(value: FieldValue, text: str) -> FieldValue:
         if text == value.value:
@@ -925,7 +1227,7 @@ def _listing(items: Sequence[FieldObservation]) -> str:
     texts = {
         _normalise(item.text): f"p{item.page_index + 1} {item.section_id or ''} "
         f"{item.pdf_label or ''}: "
-        f"{item.text}"
+        f"{item.written_as or item.text}"
         for item in items
     }
     return "; ".join(texts.values())

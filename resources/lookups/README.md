@@ -12,3 +12,10 @@ Never put customer or document data here.
 - `india_std_codes.csv`: STD codes of large cities whose landline numbers have
   eight digits (`city,std_code`). Used only when a landline was read without a
   code; the cell always needs review.
+- `india_big_cities.csv`: written names and short forms of cities whose own PIN
+  codes share three first digits (`word,city,state,pin_prefix`).
+- `india_pin_states.csv`: state of the first two or three PIN digits. An empty state
+  means that two states share them, so nothing is worked out.
+- `india_districts.csv`: districts by state (`district,state`), with the names as
+  banks usually write them. Typed in by hand, not an official download; districts
+  formed in recent years may be missing. Used to tell a district from a town.

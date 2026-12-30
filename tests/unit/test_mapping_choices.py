@@ -18,7 +18,17 @@ PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.4)
 
 @pytest.fixture(scope="module")
 def template() -> TemplateConfig:
-    return load_config().template("deb_v1")
+    return (
+        load_config()
+        .template("deb_v1")
+        .model_copy(
+            update={
+                "leave_empty": [],
+                "only_written": False,
+                "min_model_confidence": 0.0,
+            }
+        )
+    )
 
 
 def _text(
@@ -96,7 +106,9 @@ def test_std_code_of_the_city_only_beside_a_sound_landline(
     filled = code("23456789", "Chennai")
     assert (filled.value, filled.status) == ("044", FieldStatus.NEEDS_REVIEW)
     assert filled.reason == REASON_CITY_CODE
-    assert code("011 23456789", "Chennai").value == "011"  # what was read wins
+    # A city has one code: another one is a misreading, and the note keeps it.
+    other = code("011 23456789", "Chennai")
+    assert other.value == "044" and "READ AS: 011" in (other.reason or "")
     assert code("23456789", "Smallville").value is None
     assert code("2345678", "Chennai").value is None
     assert set(map(len, std_codes().values())) == {3}
@@ -117,15 +129,25 @@ def test_a_number_other_pages_agree_on_replaces_a_near_miss(
 
 
 def test_a_door_number_stands_alone_on_the_first_line(template: TemplateConfig) -> None:
-    def lines(first: str, second: str) -> tuple[str | None, str | None]:
-        texts = [_text("Address 1", first), _text("Address 2", second)]
+    def row_of(*lines: str) -> list[str | None]:
+        texts = [_text(f"Address {n}", line) for n, line in enumerate(lines, 1)]
         row = _row(template, ("application_form", texts))
-        return row["address_line1"].value, row["address_line2"].value
+        return [row[f"address_line{n}"].value for n in (1, 2, 3)]
 
-    assert lines("No. 12/3A, Sample Street", "Test Nagar") == (
+    def lines(first: str, second: str) -> tuple[str | None, str | None]:
+        one, two, _ = row_of(first, second)
+        return one, two
+
+    # Number, street, area: each on its own line.
+    whole = "No. 12/3A, Sample Street"
+    assert row_of(whole, "Test Nagar") == ["No. 12/3A", "Sample Street", "Test Nagar"]
+    assert row_of("12b- Sample Street")[:2] == ["12b", "Sample Street"]
+    # The last line is taken: nothing is lost, the street joins the second.
+    assert row_of(whole, "Test Nagar", "Old Town") == [
         "No. 12/3A",
         "Sample Street, Test Nagar",
-    )
+        "Old Town",
+    ]
     # The street was already on the second line: it is not written twice.
     assert lines("9-A Sample Street", "Sample Street") == ("9-A", "Sample Street")
     for whole in ("5th Main Road", "Sample House", "12/3"):

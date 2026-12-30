@@ -72,6 +72,7 @@ def _indian_mobile(value: str, _ctx: ValidationContext) -> str | None:
 
 
 _SUBSCRIBER = re.compile(r"[2-7]\d{5,7}")
+_FULL_NUMBER = re.compile(r"[2-7]\d{7}")
 
 
 # Cities whose STD code has two digits after the 0; their numbers have eight.
@@ -113,6 +114,39 @@ def split_area_code(value: str) -> tuple[str, str] | None:
     if len(code) + len(number) != 11 or _SUBSCRIBER.fullmatch(number) is None:
         return None
     return code, number
+
+
+_CODE_THEN_REST = re.compile(r"\(?(?P<code>0[1-9]\d)\)?[\s\-/]*(?P<rest>\d.*)")
+
+
+def plain_landline(value: str) -> str | None:
+    """The first number of an answer that holds a landline more than once.
+
+    Boxes read twice give "033 2345678923456789"; two numbers in one box give
+    "23456789 23456780"; the next box may follow it. Only whole eight-digit
+    numbers count, so an answer with a digit too many or too few gives None.
+    """
+    text = value.strip()
+    code = ""
+    apart = _CODE_THEN_REST.fullmatch(text)
+    if apart and apart["code"][1:] in _TWO_DIGIT_AREAS:
+        code, text = f"{apart['code']} ", apart["rest"]
+    elif apart and re.match(r"\(?\d{3}\)?[\s\-/]", text):
+        text = apart["rest"]  # a misread code: the number is still whole
+    first = text.split()[0].strip(",/;") if text.split() else ""
+    rest = text[len(first) :]
+    digits = re.sub(r"\D", "", text)
+    only_digits = not any(ch.isalpha() for ch in text)
+    number = None
+    if only_digits and len(digits) >= 16 and digits[:8] * (len(digits) // 8) == digits:
+        number = digits[:8]
+    elif _FULL_NUMBER.fullmatch(first) and rest:
+        others = re.sub(r"\D", "", rest)
+        if (only_digits and len(others) == 8) or any(ch.isalpha() for ch in rest):
+            number = first
+    if number is None or _FULL_NUMBER.fullmatch(number) is None:
+        return None
+    return f"{code}{number}"
 
 
 def _indian_landline(value: str, _ctx: ValidationContext) -> str | None:
@@ -401,11 +435,16 @@ _MAX_RATE = 60.0
 _MONEY = re.compile(r"₹|\brs\b|\d,\d{2,3}|/-", re.IGNORECASE)
 
 
+_TWO_POINTS = re.compile(r"\d\.\d+\.\d")
+
+
 def _interest_rate(value: str, _ctx: ValidationContext) -> str | None:
     """A rate, or a formula with one ("base rate + 2.5%")."""
     numbers = [float(n) for n in _NUMBER.findall(value)]
     if not numbers:
         return "no_number"
+    if _TWO_POINTS.search(value):
+        return "two_decimal_points"
     if _MONEY.search(value):
         return "amount_of_money"
     return "out_of_range" if max(numbers) > _MAX_RATE else None

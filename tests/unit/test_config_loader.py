@@ -190,7 +190,9 @@ def test_deb_v1_loads_and_matches_schemas() -> None:
     passthrough_keys = set(groups["passthrough"])
     # The duplicate header column is filled by the same rule as its original.
     scored_match["bank_lan_dup"] = scored_match["bank_lan"]
-    expected_passthrough = passthrough_keys
+    # Filled by the engine since the client asked for them; both may be a usual value.
+    engine_filled = {"constitution", "customer_type"}
+    expected_passthrough = passthrough_keys - engine_filled
 
     cfg = load_config()
     template = cfg.template("deb_v1")
@@ -217,6 +219,8 @@ def test_deb_v1_loads_and_matches_schemas() -> None:
             # Rule-filled columns are not located on a page type.
             if field.derived is None:
                 assert field.look_in, f"{col['key']}: scored fields need look_in"
+        elif col["key"] in engine_filled:
+            assert field.passthrough is False and field.if_empty is not None
         else:
             assert col["key"] in expected_passthrough
             assert field.passthrough is True
@@ -535,7 +539,9 @@ def test_deb_descriptions_follow_one_layout() -> None:
     """A person and a model both read them, so no part may be missing."""
     for field in load_config().template("deb_v1").fields:
         parts = [line.split(":")[0] for line in field.description.splitlines()]
-        read_from_page = not field.passthrough and field.derived is None
+        read_from_page = (
+            not field.passthrough and field.derived is None and bool(field.look_in)
+        )
         middle = (
             ["WHERE TO LOOK", "HOW TO CHOOSE", "NOT", "FORMAT"]
             if read_from_page

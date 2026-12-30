@@ -16,7 +16,12 @@ from torus.readers.general_vlm.transcription import build_transcription_messages
 from torus.service.readings import SavedPage, SavedReadings, rebuild
 from torus.service.second_look import TITLE_DIFFERS, find_doubts
 
-TEMPLATE = load_config().template("deb_v1")
+# Tests the choice between answers; test_only_written.py has the strict setting.
+TEMPLATE = (
+    load_config()
+    .template("deb_v1")
+    .model_copy(update={"only_written": False, "min_model_confidence": 0.0})
+)
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.4)
 
 
@@ -197,7 +202,9 @@ def test_an_unsure_answer_from_a_nearly_empty_page_is_not_used() -> None:
         text = _text("", "Email Address", "a.model@example.com").model_copy(
             update={"model_confidence": sure}
         )
-        page = SavedPage(index=0, page_type="other", quality=quality, texts=[text])
+        page = SavedPage(
+            index=0, page_type="application_form", quality=quality, texts=[text]
+        )
         saved = SavedReadings(
             file_stem="scan",
             document_id="doc",

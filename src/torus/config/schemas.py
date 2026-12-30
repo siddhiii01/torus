@@ -1835,6 +1835,13 @@ class DocumentKind(BaseModel):
         default_factory=list,
         description="Phrases printed on it; empty = the default for its page types.",
     )
+    headings: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Printed headings that only this document has. A page with one is this "
+            "document, whatever type the page was given."
+        ),
+    )
     number_field: str | None = Field(
         default=None,
         description="Column whose value, found on the page, also proves this kind.",
@@ -1915,6 +1922,15 @@ class FieldSpec(BaseModel):
             "A reading that fails a validator is never written, only noted: the "
             "format is fixed, so a failed one is certainly not the value. Plain "
             'words ("APPLIED FOR") are still shown.'
+        ),
+    )
+    min_model_confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "A reading the model was less sure of is only noted, never written: "
+            "for a column where a wrong value is worse than none."
         ),
     )
     derived: (
@@ -2009,6 +2025,17 @@ class FieldSpec(BaseModel):
             "Date for a date of birth; an empty text means no label at all."
         ),
     )
+    best_documents: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Document kinds whose answer beats one from any other page, such as "
+            "the sanction ticket for the sanction date."
+        ),
+    )
+    if_empty: IfEmpty | None = Field(
+        default=None,
+        description="A usual value for a column that was not read; needs review.",
+    )
     may_suggest: list[str] = Field(
         default_factory=list,
         description=(
@@ -2077,6 +2104,49 @@ class FieldSpec(BaseModel):
         return self
 
 
+class IfEmpty(BaseModel):
+    """What a column holds when nothing was read for it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: str = Field(min_length=1)
+    when_any: list[str] = Field(
+        min_length=1, description="Only on a row where one of these columns is filled."
+    )
+
+
+class AddressParts(BaseModel):
+    """Which columns make up one address, so that they can be checked together."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lines: list[str] = Field(min_length=2, description="House, street, area.")
+    city: str = Field(min_length=1)
+    state: str = Field(min_length=1)
+    pin: str = Field(min_length=1)
+    std_code: str = Field(min_length=1)
+    landline: str = Field(min_length=1)
+    landmark_labels: list[str] = Field(
+        default_factory=list,
+        description="Printed labels of a landmark: added to the last address line.",
+    )
+    landmark_words: list[str] = Field(
+        default_factory=list,
+        description="Words a landmark begins with (near): it ends the last line.",
+    )
+    street_words: list[str] = Field(
+        default_factory=list,
+        description="Words that end a street name, where one text holds an address.",
+    )
+    city_is_district: bool = Field(
+        default=False,
+        description=(
+            "Write the district as the city when the same address names it; the "
+            "town then goes to the last address line."
+        ),
+    )
+
+
 class TitleCheck(BaseModel):
     """A person's title and ticked gender are two readings of one fact."""
 
@@ -2105,6 +2175,23 @@ class TemplateConfig(BaseModel):
         default=None,
         description="Eval row alignment; when null, rows align by index.",
     )
+    only_written: bool = Field(
+        default=False,
+        description=(
+            "Write only what was read for a column in its own section. Nothing is "
+            "worked out from another value (state from PIN, usual value, STD code "
+            "of a city) and no reading is replaced by one that fits better."
+        ),
+    )
+    min_model_confidence: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Readings the model was less sure of than this leave the cell empty and "
+            "stay in the note. A column's own limit counts when it is higher."
+        ),
+    )
     one_person: bool = Field(
         default=False,
         description=(
@@ -2126,6 +2213,26 @@ class TemplateConfig(BaseModel):
             "one is the workplace, even when its section heading was not read."
         ),
     )
+    same_person_names: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Name columns of one person: a name without its initials takes them "
+            "from the other column. The first one also takes the other's name when "
+            "its own answer was not read beside a label of a person's name."
+        ),
+    )
+    same_address_words: list[str] = Field(
+        default_factory=list,
+        description="Words written instead of an address that repeats another one.",
+    )
+    leave_empty: list[str] = Field(
+        default_factory=list,
+        description="Columns that are read but, for now, not written to the sheet.",
+    )
+    address_parts: AddressParts | None = Field(
+        default=None,
+        description="Set to complete and check each address as a whole.",
+    )
     title_check: TitleCheck | None = Field(
         default=None,
         description="An answer the title speaks against is read again and noted.",
@@ -2134,7 +2241,10 @@ class TemplateConfig(BaseModel):
         default_factory=list,
         description=(
             "Words in a section heading whose address block gets its own row, when "
-            "the block is clearly read (two or more differently labelled columns)."
+            "the block is clearly read (two or more differently labelled columns). "
+            "The first one is the workplace. One without a code in "
+            "address_type_codes is a further home, numbered like the others; it "
+            "gets no row when it repeats the main address."
         ),
     )
     main_address_words: list[str] = Field(
@@ -2214,6 +2324,11 @@ class TemplateConfig(BaseModel):
         if len(self.door_number_first) not in (0, 2):
             raise ValueError(f"template {self.id!r}: door_number_first needs 2 columns")
         unknown += [k for k in self.found_labels if k not in key_set]
+        unknown += [k for k in self.same_person_names if k not in key_set]
+        kind_ids = {kind.id for kind in self.document_kinds}
+        unknown += [
+            d for f in self.fields for d in f.best_documents if d not in kind_ids
+        ]
         unknown += [k for f in self.fields for k in f.overflow_into if k not in key_set]
         unknown += [
             f.area_code_into

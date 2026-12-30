@@ -18,11 +18,20 @@ from torus.config.schemas import Cardinality, FieldSpec, TemplateConfig
 from torus.core.errors import IngestError
 from torus.core.models import (
     ExtractionResult,
+    FieldValue,
     TranscribedText,
     UnmatchedText,
     ValidationContext,
 )
-from torus.mapping.derived import PageFacts, fill_derived
+from torus.core.types import FieldStatus
+from torus.mapping.addresses import (
+    fill_usual_values,
+    finish_addresses,
+    prepare_addresses,
+)
+from torus.mapping.answers import words
+from torus.mapping.derived import PageFacts, best_documents_first, fill_derived
+from torus.mapping.english import in_english
 from torus.mapping.llm_client import JsonLlmClient
 from torus.mapping.llm_mapper import LlmFieldMapper
 from torus.mapping.rows import (
@@ -40,6 +49,8 @@ from torus.readers.general_vlm.transcription import (
 from torus.service.confirm import confirm_cells
 from torus.service.consistency import mark_doubts, name_workplaces
 from torus.validate.registry import run_validators
+
+REASON_LEFT_EMPTY = "LEFT EMPTY FOR NOW (leave_empty in the template)"
 
 
 class SavedPage(BaseModel):
@@ -221,6 +232,7 @@ def page_facts(
                 part for t in page.texts for part in (t.section, t.label, t.value)
             ),
             columns_found=frozenset(columns.get(page.index, ())),
+            headings=frozenset(words(t.section) for t in page.texts if t.section),
         )
         for page in pages
     ]
@@ -239,15 +251,22 @@ def build_result(
     """Rows, rule-filled columns and leftovers: shared by a run and a rebuild."""
     read = [(page.index, page.texts) for page in saved.pages if not page.doubtful]
     observations = name_workplaces(read, observations, template)
+    observations = prepare_addresses(read, observations, template)
     observations = mark_doubts(read, observations, template)
+    observations = in_english(observations, template)
+    observations = best_documents_first(
+        observations, page_facts(saved.pages, observations), template
+    )
     grouped = group_address_blocks(saved.owners, observations, template)
     plan = plan_rows(saved.owners, grouped, template)
+    mapped = LlmFieldMapper(llm_client).map_plan(
+        plan,
+        template,
+        page_texts={p.index: [t.value for t in p.texts] for p in saved.pages},
+    )
+    mapped = finish_addresses(mapped, plan.rows, template, read)
     rows = fill_derived(
-        LlmFieldMapper(llm_client).map_plan(
-            plan,
-            template,
-            page_texts={p.index: [t.value for t in p.texts] for p in saved.pages},
-        ),
+        fill_usual_values(mapped, template),
         template,
         page_count=saved.page_count,
         planned=plan.rows,
@@ -258,6 +277,21 @@ def build_result(
         rows = confirm_cells(
             rows, observations, template, min_confidence=min_confidence
         )
+    rows = [
+        {
+            key: FieldValue(
+                column_key=key,
+                value=None,
+                status=FieldStatus.NOT_FOUND,
+                confidence=0.0,
+                reason=REASON_LEFT_EMPTY,
+            )
+            if key in template.leave_empty
+            else cell
+            for key, cell in row.items()
+        }
+        for row in rows
+    ]
     unmatched: list[UnmatchedText] = []
     for page in saved.pages:
         # Against the page's own columns: text used from an unexpected page type

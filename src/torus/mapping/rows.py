@@ -15,7 +15,7 @@ internals; the pipeline adapts person detection (P3.4) and label anchoring
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,11 +24,14 @@ from torus.config.schemas import Cardinality, TemplateConfig
 from torus.core.errors import MappingError
 from torus.core.models import BBox, SecondLook, ValidationResult
 from torus.core.types import FieldStatus, FieldType
+from torus.mapping.answers import edit_distance
 
 MAIN_ADDRESS_GROUP = "main"
 CARD_ADDRESS_GROUP = "page:"
 _ADDRESS_WORDS = 3  # a whole address, not a stray word
 _SAME_ADDRESS = 0.8
+_LANDMARK_NAME = 6
+_SAME_WORD = 0.65  # one handwritten word, read twice
 UNASSIGNED_PASSTHROUGH = "passthrough_column"
 UNASSIGNED_SHARED_PAGE = "shared_page_multi_person"
 UNASSIGNED_AMBIGUOUS_ADDRESS = "ambiguous_address_group"
@@ -92,6 +95,10 @@ class FieldObservation(BaseModel):
     second_look: SecondLook | None = None
     doubt: str | None = Field(
         default=None, description="What else on the paper speaks against this answer."
+    )
+    written_as: str | None = Field(
+        default=None,
+        description="The text as read, when it was put into English letters.",
     )
 
 
@@ -157,8 +164,93 @@ def _house_and_pins(texts: Sequence[str]) -> tuple[set[str], set[str]]:
     return {found[0] for found in numbers if found} - pins, pins
 
 
+def _same_landmark(left: str, right: str, template: TemplateConfig) -> bool:
+    """Both name a landmark ("Opp. ..."), and it is the same one."""
+    parts = template.address_parts
+    if parts is None or not parts.landmark_words:
+        return False
+    starts = "|".join(re.escape(word) for word in parts.landmark_words)
+
+    def place(text: str) -> str:
+        found = re.search(rf"\b(?:{starts})\b(.*)", text.casefold())
+        return re.sub(r"[\W_]+", "", found[1].split(",")[0]) if found else ""
+
+    a, b = place(left), place(right)
+    return (
+        min(len(a), len(b)) >= _LANDMARK_NAME
+        and SequenceMatcher(None, a, b).ratio() >= _SAME_ADDRESS
+    )
+
+
+def _near_house(left: Sequence[str], right: Sequence[str]) -> bool:
+    """House numbers that agree, or differ by one misread or extra character."""
+    own, other = (_house_and_pins(texts)[0] for texts in (left, right))
+    return any(
+        edit_distance(_one_dash(a), _one_dash(b)) <= 1 for a in own for b in other
+    )
+
+
+def _pins_in(items: Iterable[FieldObservation]) -> set[str]:
+    texts = [re.sub(r"\s", "", item.text) for item in items]
+    return {text for text in texts if re.fullmatch(r"[1-9]\d{5}", text)}
+
+
 def sorted_words(text: str) -> list[str]:
     return sorted(_plain_words(text))
+
+
+def further_homes(template: TemplateConfig) -> list[str]:
+    """Row sections that are homes too, such as the parents': they have no code."""
+    return [
+        word.casefold()
+        for word in template.address_row_sections
+        if word not in template.address_type_codes
+    ]
+
+
+def _repeats_home(
+    block: Sequence[str], homes: Sequence[str], pins: set[str], known_pins: set[str]
+) -> bool:
+    """The same home again, so it needs no second row.
+
+    With one PIN and one street, a different house number is far more often a
+    misread digit than a second home. Without a PIN the number has to agree too.
+    """
+    house, _ = _house_and_pins(block)
+    known, _ = _house_and_pins(homes)
+    if pins and known_pins and not any(_near(a, b) for a in pins for b in known_pins):
+        return False
+    same_pin = bool(pins & known_pins)
+    if (
+        not same_pin
+        and house
+        and known
+        and not any(_near(a, b) for a in house for b in known)
+    ):
+        return False
+
+    def letters(texts: Sequence[str]) -> set[str]:
+        return {
+            word
+            for text in texts
+            for word in _plain_words(text)
+            if len(word) > 2 and word.isalpha()
+        }
+
+    own, other = letters(block), letters(homes)
+    found = [
+        word
+        for word in own
+        if any(SequenceMatcher(None, word, o).ratio() >= _SAME_WORD for o in other)
+    ]
+    return bool(own) and 2 * len(found) > len(own)
+
+
+def _near(left: str, right: str) -> bool:
+    a, b = _one_dash(left), _one_dash(right)
+    return a == b or (
+        len(a) == len(b) and sum(x != y for x, y in zip(a, b, strict=True)) == 1
+    )
 
 
 def group_address_blocks(
@@ -192,7 +284,16 @@ def group_address_blocks(
     def is_address(obs: FieldObservation) -> bool:
         return specs[obs.column_key].type is FieldType.ADDRESS
 
+    parts = template.address_parts
+    landmarks = [_plain_words(x) for x in parts.landmark_labels] if parts else []
+
+    def beside(obs: FieldObservation) -> bool:
+        return _plain_words(obs.pdf_label) in landmarks
+
+    same_home: set[int] = set()
     group_of: dict[int, str] = {}
+    homes = further_homes(template)
+    says_same = [_plain_words(text) for text in template.same_address_words]
     for word in template.address_row_sections:
         named = [
             (index, obs)
@@ -204,6 +305,28 @@ def group_address_blocks(
         ]
         for person in {person_of.get(obs.page_index) for _, obs in named}:
             mine = [(i, o) for i, o in named if person_of.get(o.page_index) == person]
+            if word.casefold() in homes:
+                own = [o.text for _, o in mine if is_address(o) and not beside(o)]
+                mine_ids = {i for i, _ in mine}
+                main = [
+                    o
+                    for i, o in movable
+                    if i not in mine_ids
+                    and i not in group_of
+                    and person_of.get(o.page_index) == person
+                    and o.page_type not in template.address_row_page_types
+                ]
+                if any(w <= _plain_words(t) for w in says_same for t in own if w):
+                    continue
+                if _repeats_home(
+                    own,
+                    [o.text for o in main if is_address(o) and not beside(o)],
+                    _pins_in(o for _, o in mine if not is_address(o)),
+                    _pins_in(o for o in main if not is_address(o)),
+                ):
+                    # One home written twice: its landmark counts for both.
+                    same_home.update(i for i, o in mine if beside(o))
+                    continue
             blocks: dict[tuple[int, str], list[FieldObservation]] = {}
             for _, obs in mine:
                 key = (obs.page_index, obs.section_id or "")
@@ -259,6 +382,12 @@ def group_address_blocks(
             and not {_one_dash(h) for h in clear_houses}
             & {_one_dash(h) for h in main_houses}
         )
+        if any(
+            _same_landmark(line, k, template) and _near_house(lines, known)
+            for line in lines
+            for k in known
+        ):
+            continue
         if not lines or (
             not other_house
             and any(_same_place(line, k) for line in lines for k in known)
@@ -286,7 +415,7 @@ def group_address_blocks(
         if i not in group_of and is_address(obs)
     }
     first_group: dict[int | None, str] = {}
-    for index in sorted(group_of, key=lambda i: _group_rank(group_of[i])):
+    for index in sorted(group_of, key=lambda i: _group_rank(group_of[i], homes)):
         person = person_of.get(observations[index].page_index)
         if person not in people_with_main:
             first_group.setdefault(person, group_of[index])
@@ -305,17 +434,21 @@ def group_address_blocks(
             obs = obs.model_copy(
                 update={"address_group": group_of.get(index, MAIN_ADDRESS_GROUP)}
             )
+        if index in same_home:
+            obs = obs.model_copy(update={"section_id": None})
         result.append(obs)
     return result
 
 
-def _group_rank(name: str) -> tuple[int, str]:
-    """Row order of a person: main address, card addresses by page, the rest."""
+def _group_rank(name: str, homes: Sequence[str]) -> tuple[int, str]:
+    """Row order of a person: main address, other homes, cards by page, the rest."""
     if name == MAIN_ADDRESS_GROUP:
         return (0, "")
-    if name.startswith(CARD_ADDRESS_GROUP):
+    if name in homes:
         return (1, name)
-    return (2, "")
+    if name.startswith(CARD_ADDRESS_GROUP):
+        return (2, name)
+    return (3, "")
 
 
 def plan_rows(
@@ -387,7 +520,9 @@ def plan_rows(
     rows: list[PlannedRow] = []
     for person in persons:
         # Main address first (stable): it is the row that carries person values.
-        ordered_groups = sorted(groups[person], key=_group_rank)
+        ordered_groups = sorted(
+            groups[person], key=lambda g: _group_rank(g, further_homes(template))
+        )
         person_groups: list[str | None] = [*ordered_groups] or [None]
         for group_index, group in enumerate(person_groups):
             values: dict[str, list[FieldObservation]] = {}

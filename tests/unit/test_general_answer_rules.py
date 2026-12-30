@@ -27,7 +27,11 @@ BOX = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
 
 @pytest.fixture(scope="module")
 def template() -> TemplateConfig:
-    return load_config().template("deb_v1")
+    template = load_config().template("deb_v1")
+    # The choice between answers; test_only_written.py has the strict setting.
+    return template.model_copy(
+        update={"only_written": False, "min_model_confidence": 0.0}
+    )
 
 
 _seq = iter(range(10_000))

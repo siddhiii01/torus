@@ -23,7 +23,11 @@ from torus.readers.general_vlm.ask_fields import (
     parse_ask_answers,
 )
 from torus.readers.general_vlm.local_vlm import LocalVlmReader
-from torus.readers.general_vlm.transcription import locate_texts, unmatched_texts
+from torus.readers.general_vlm.transcription import (
+    build_transcription_messages,
+    locate_texts,
+    unmatched_texts,
+)
 from torus.service.outcomes import MATCHED_ASKED, page_outcomes
 from torus.service.readings import (
     SavedPage,
@@ -35,7 +39,9 @@ from torus.service.readings import (
 
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0)
 CONFIG = load_config()
-DEB = CONFIG.template("deb_v1")
+DEB = CONFIG.template("deb_v1").model_copy(
+    update={"leave_empty": [], "only_written": False, "min_model_confidence": 0.0}
+)
 
 
 def _spec(key: str, **more: Any) -> FieldSpec:
@@ -328,3 +334,11 @@ def test_an_address_that_was_not_split_fills_only_the_pin_code() -> None:
 def test_mode_mark_is_not_part_of_the_settings_fingerprint() -> None:
     assert "asked" not in DEB.model_dump()
     assert asking_template(DEB).asked and not DEB.asked
+
+
+def test_both_prompts_ask_for_every_address_and_its_landmark() -> None:
+    asked = build_ask_messages(DEB.scored_fields())[0]["content"]
+    copied = build_transcription_messages()[0]["content"]
+    for prompt in (asked, copied):
+        assert "Landmark" in prompt and "parents' home and the office" in prompt
+    assert "word by word" in asked

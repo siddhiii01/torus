@@ -2,8 +2,9 @@
 
 Two plain comparisons, both set in the template: the title of a person ("Mr.") with
 the ticked gender in the same section, and the name on an identity card with the names
-on the other papers. Nothing is corrected here. An answer is only marked, so that one
-without such a doubt is used first and a person sees the reason.
+on the other papers. Nothing is corrected here. An answer against the title is only
+marked, so that one without such a doubt is used first. A card in another person's name
+is not about this customer: its answers stay in the notes and fill no cell and no row.
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ def mark_doubts(
                 doubt = f"the title there is {title}"
             elif item.page_index in strangers:
                 doubt = f"the card is in the name of {strangers[item.page_index]}"
+                item = item.model_copy(update={"doubtful_page": True})
         result.append(item.model_copy(update={"doubt": doubt}) if doubt else item)
     return result
 

@@ -30,7 +30,9 @@ def _map(
     row = PlannedRow(
         person_index=None, person_role=None, address_group=None, values={key: values}
     )
-    template = template or load_config().template("deb_v1")
+    template = template or load_config().template("deb_v1").model_copy(
+        update={"only_written": False, "min_model_confidence": 0.0}
+    )
     return LlmFieldMapper(None).map_plan(RowPlan(rows=[row]), template)[0][key]
 
 
