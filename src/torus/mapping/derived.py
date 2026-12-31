@@ -383,6 +383,12 @@ def _document(
 ) -> FieldValue | None:
     found = [page for page in pages if page.page_type in spec.derived_page_types]
     if spec.derived == "document_present":
+        wanted = {words(word) for word in spec.derived_words}
+        found = [
+            page
+            for page in found
+            if not wanted or wanted & set(words(page.text).split())
+        ]
         if found:
             return _rule_value(spec, "Yes", [_page_evidence(found[0].index)])
         # The evidence is the whole file: every page was typed, none was this kind.

@@ -6,7 +6,7 @@ import argparse
 import os
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -215,6 +215,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Trial: give the model the fields of each page type with their "
             "descriptions and let it return the values, instead of copying the page "
             "and matching labels. Without the second reader. Use a separate --out."
+        ),
+    )
+    run.add_argument(
+        "--all-fields",
+        action="store_true",
+        help=(
+            "Copy every label and value of every page into <name>_all_fields.xlsx "
+            "and stop there; the template's columns are not filled."
         ),
     )
     run.add_argument(
@@ -607,7 +615,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     worst = 0
     names = _output_names(inputs)
     for number, (path, name) in enumerate(zip(inputs, names, strict=True), start=1):
-        out = folder / f"{name}_output.xlsx"
+        ending = "all_fields" if getattr(args, "all_fields", False) else "output"
+        out = folder / f"{name}_{ending}.xlsx"
         print(f"=== {number}/{len(inputs)}: {path.name} -> {out.name}", flush=True)
         try:
             # Excel locks an open workbook; find out before the slow model calls.
@@ -773,6 +782,28 @@ def _with_ask_fields(config: TorusConfig) -> TorusConfig:
     )
 
 
+def _write_all_fields(
+    everything: list[SavedReadings], out: Path, say: Callable[[str], None]
+) -> int:
+    from torus.output.all_fields import write_all_fields
+
+    if not everything:
+        print("torus run: nothing could be read in this file", file=sys.stderr)
+        return 1
+    say("STEP 7/7 WRITE EXCEL: saving every label and value")
+    count = write_all_fields(everything[0], out)
+    say(f"saved {out}")
+    unread = sum(page.unread for page in everything[0].pages)
+    print(f"values={count} pages_not_read={unread}")
+    return 0
+
+
+def _copies_pages(config: TorusConfig) -> bool:
+    """Whether the model writes down whole pages, not only the template's fields."""
+    vision = config.pipeline.layout.vision_localization
+    return vision.enabled and vision.mode == "transcribe"
+
+
 def _run_pipeline(
     args: argparse.Namespace,
     log_path: Path | None = None,
@@ -807,8 +838,30 @@ def _run_pipeline(
                 file=sys.stderr,
             )
             return 2
+        all_fields = getattr(args, "all_fields", False)
+        if all_fields and (
+            args.ask_fields
+            or args.ocr_only
+            or args.rectangles_only
+            or args.stage_funnel
+            or getattr(args, "pages", None) is not None
+        ):
+            print(
+                "torus run: --all-fields copies whole files; run it without "
+                "--ask-fields, --ocr-only, --rectangles-only, --stage-funnel or "
+                "--pages",
+                file=sys.stderr,
+            )
+            return 2
         if args.second_look:
             config = _with_second_look(config)
+        if all_fields and not _copies_pages(config):
+            print(
+                "torus run: --all-fields needs vision_localization switched on in "
+                "transcribe mode",
+                file=sys.stderr,
+            )
+            return 2
         if args.ask_fields:
             config = _with_ask_fields(config)
         if args.rectangles_only and args.ocr_only:
@@ -976,6 +1029,17 @@ def _run_pipeline(
                 partial_path.unlink(missing_ok=True)
 
             ctx.on_readings = finished
+        everything: list[SavedReadings] = []
+        if all_fields:
+            ctx.stop_after_reading = True
+            keep = ctx.on_readings
+
+            def collect(saved: SavedReadings) -> None:
+                if keep is not None:
+                    keep(saved)
+                everything.append(saved)
+
+            ctx.on_readings = collect
         if localization_cfg.second_reader or images_path is not None:
             finder = _local_word_finder()
             if localization_cfg.second_reader and localization_cfg.enabled:
@@ -1025,6 +1089,8 @@ def _run_pipeline(
             return 1 if report.files_failed else 0
 
         assert args.out is not None
+        if all_fields:
+            return _write_all_fields(everything, args.out, run_log)
         run_log("STEP 7/7 WRITE EXCEL: saving the results")
         template_xlsx = args.template_xlsx
         if template_xlsx is None:

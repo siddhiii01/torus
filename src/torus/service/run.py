@@ -451,6 +451,8 @@ class RunContext:
     only_pages: frozenset[int] | None = None
     # Receives the readings and the result, to report what happened to each column.
     on_result: Callable[[SavedReadings, ExtractionResult], None] | None = None
+    # End after reading: everything read goes to ``on_readings``, no column is filled.
+    stop_after_reading: bool = False
     # Words with positions from a reader on this machine: exact places and a
     # second reading for transcribed values.
     find_words: WordFinder | None = None
@@ -2637,7 +2639,8 @@ def process_file(
             observations.extend(
                 observe_saved(readings([saved_pages[index]]), ctx.template)
             )
-    say(f"{path.name}: STEP 6/7 MAP: placing values into Excel columns")
+    if not ctx.stop_after_reading:
+        say(f"{path.name}: STEP 6/7 MAP: placing values into Excel columns")
     saved = readings(
         [
             saved_pages.get(
@@ -2654,6 +2657,15 @@ def process_file(
     )
     if ctx.on_readings is not None and any(page.texts for page in saved.pages):
         ctx.on_readings(saved)
+    if ctx.stop_after_reading:
+        return ExtractionResult(
+            document_id=document.id,
+            template_id=ctx.template.id,
+            rows=[],
+            timings_ms={"total": (time.perf_counter() - started) * 1000.0},
+            model_versions={n: ctx.readers.version(n) for n in ctx.readers.names()},
+            config_hash=cfg.config_hash,
+        )
     built = build_result(
         saved,
         observations,

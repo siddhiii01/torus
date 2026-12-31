@@ -1957,6 +1957,13 @@ class FieldSpec(BaseModel):
         default_factory=list,
         description="Page types that prove a document_present / document_code column.",
     )
+    derived_words: list[str] = Field(
+        default_factory=list,
+        description=(
+            "document_present: a page counts only when one of these words was read "
+            "on it, so a page given the wrong type proves nothing. Empty = any page."
+        ),
+    )
     file_name_pattern: str | None = Field(
         default=None,
         description="derived=file_name: the whole file name must match this.",
@@ -2023,6 +2030,13 @@ class FieldSpec(BaseModel):
         description=(
             "mode=ask: printed labels that never mark this field, such as a bare "
             "Date for a date of birth; an empty text means no label at all."
+        ),
+    )
+    ask_label_words: list[str] = Field(
+        default_factory=list,
+        description=(
+            "mode=ask: the printed label must contain one of these words. For a "
+            "field that only its own label can prove, such as a sanction date."
         ),
     )
     best_documents: list[str] = Field(

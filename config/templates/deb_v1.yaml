@@ -20,7 +20,7 @@ title_check:
   labels: [Title, Salutation]
   titles: {Mr: Male, Shri: Male, Sri: Male, Mrs: Female, Ms: Female, Miss: Female, Smt: Female, Kumari: Female}
 # A clearly read address block under these headings gets its own row.
-address_row_sections: [office, parent, parents]
+address_row_sections: [office, employer, parent, parents, permanent]
 same_address_words: [above, same as, as per]
 # An address under one of these labels is the workplace's, whatever its heading was
 # read as. Only in a file that also has a home address, so a firm's own form is safe.
@@ -28,7 +28,7 @@ workplace_labels: [Company Name, Name of Company, Name of the Company, Employer 
 main_address_words: [residence, residential, permanent, home]
 # An identity card's own address gets a row when it is a different address.
 address_row_page_types: [id_card]
-address_type_codes: {main: H, office: W}
+address_type_codes: {main: H, office: W, employer: W}
 # Whole values that are form wording, not an answer.
 never_answers: ["Middle", "Middle class", "Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)",
   # printed words for a role, never a name
@@ -1272,6 +1272,7 @@ fields:
     validators: [date]
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     ask_not_labels: ["", Date, Dated, Dt]
+    ask_label_words: [sanction, sanctioned]
     best_documents: [sanction_ticket, sanction_letter, sanction_advice]
     cardinality: per_pack
     critical: false
@@ -1343,6 +1344,8 @@ fields:
     passthrough: false
     derived: document_present
     derived_page_types: [promissory_note]
+    # The back of a bank card is often taken for one: it has no date, place or amount.
+    derived_words: [date, dated, place, rs, rupees, promise, demand]
 
   - key: agreement_of_loan
     excel_header: "Agreement of Loan "

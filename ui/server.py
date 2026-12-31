@@ -19,15 +19,20 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ui.deb import DEB_PATTERN, compare  # noqa: E402
 from ui.store import (  # noqa: E402
+    ALL,
+    DEB,
+    METHODS,
     REPO,
-    STAGES,
+    TEMPLATE_ID,
     AlreadyRunError,
     Run,
     RunStore,
     UiError,
     page_image,
     page_sizes,
+    read_all_fields,
     read_fields,
 )
 
@@ -39,7 +44,17 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
+CODE = (
+    Path(__file__).resolve(),
+    Path(__file__).resolve().with_name("store.py"),
+    Path(__file__).resolve().with_name("deb.py"),
+)
+TEMPLATE = REPO / "config" / "templates" / f"{TEMPLATE_ID}.yaml"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def code_version() -> tuple[int, ...]:
+    return tuple(path.stat().st_mtime_ns for path in CODE)
 
 
 class UiServer(ThreadingHTTPServer):
@@ -50,6 +65,7 @@ class UiServer(ThreadingHTTPServer):
     def __init__(self, port: int, store: RunStore) -> None:
         super().__init__(("127.0.0.1", port), Handler)
         self.store = store
+        self.started_with = code_version()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -119,6 +135,8 @@ class Handler(BaseHTTPRequestHandler):
             "id": run.id,
             "name": run.name,
             "state": run.state,
+            "method": run.method,
+            "method_title": METHODS[run.method].title,
             "when": run.when,
             "message": run.message,
             "pages": len(page_sizes(run.pdf)),
@@ -136,14 +154,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         store = self.server.store
         match url.path.strip("/").split("/"):
+            case ["api", "status"]:
+                changed = code_version() != self.server.started_with
+                methods = [
+                    {"key": key, "title": way.title, "about": way.about}
+                    for key, way in METHODS.items()
+                ]
+                self._json({"restart": changed, "methods": methods})
             case ["api", "runs"]:
                 self._json([self._summary(run) for run in store.table()])
             case ["api", "runs", run_id]:
                 run = store.get(run_id)
                 sizes = page_sizes(run.pdf)
-                self._json({**self._summary(run), "stages": STAGES, "sizes": sizes})
+                steps = METHODS[run.method].steps
+                self._json({**self._summary(run), "steps": steps, "sizes": sizes})
             case ["api", "runs", run_id, "fields"]:
-                self._json(read_fields(self._finished(run_id).output("output.xlsx")))
+                run = self._finished(run_id)
+                read = read_all_fields if run.method == ALL else read_fields
+                self._json(read(run.result))
+            case ["api", "runs", run_id, "deb"]:
+                self._json(self._deb(self._finished(run_id)))
             case ["api", "runs", run_id, "page", number] if number.isdecimal():
                 asked = parse_qs(url.query).get("w", ["1000"])[0]
                 width = min(max(int(asked) if asked.isdecimal() else 1000, 60), 2400)
@@ -153,6 +183,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._download(run_id, kind)
             case _:
                 self._json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+
+    def _deb(self, run: Run) -> dict[str, Any]:
+        path = deb_file(self.server.store.workspace)
+        if path is None or run.method == ALL:
+            return {"found": False}
+        rows = read_fields(run.result)
+        return compare(path, TEMPLATE, run.name, len(page_sizes(run.pdf)), rows)
 
     def _finished(self, run_id: str) -> Run:
         run = self.server.store.get(run_id)
@@ -168,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         run = self._finished(run_id)
         if kind == "excel":
-            path = run.output("output.xlsx")
+            path = run.result
             self._send(path.read_bytes(), XLSX, download=path.name)
         elif kind == "json":
             self._send(
@@ -212,11 +249,21 @@ class Handler(BaseHTTPRequestHandler):
                 if len(content) != length:
                     raise UiError("The upload was cut off. Please try again.")
                 name = unquote(self.headers.get("X-File-Name") or "document.pdf")
-                self._json(self._summary(store.add(name, content)), HTTPStatus.CREATED)
+                method = self.headers.get("X-Run-Method") or DEB
+                run = store.add(name, content, method)
+                self._json(self._summary(run), HTTPStatus.CREATED)
+            case ["api", "runs", run_id, "stop"]:
+                self._json(self._summary(store.stop(run_id)))
             case ["api", "runs", run_id, "retry"]:
                 self._json(self._summary(store.retry(run_id)))
             case _:
                 self._json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+
+
+def deb_file(workspace: Path) -> Path | None:
+    # "~$" files are the locks Excel leaves beside an open workbook.
+    found = (p for p in workspace.glob(DEB_PATTERN) if not p.name.startswith("~$"))
+    return min(found, default=None)
 
 
 def uploads_folder() -> Path:

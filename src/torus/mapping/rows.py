@@ -208,6 +208,17 @@ def further_homes(template: TemplateConfig) -> list[str]:
     ]
 
 
+def _headings(word: str, template: TemplateConfig) -> list[str]:
+    """All headings of one place, one row: "Office" and "Employer" have one code."""
+    code = template.address_type_codes.get(word)
+    return [
+        other
+        for other in template.address_row_sections
+        if other == word
+        or (code is not None and template.address_type_codes.get(other) == code)
+    ]
+
+
 def _repeats_home(
     block: Sequence[str], homes: Sequence[str], pins: set[str], known_pins: set[str]
 ) -> bool:
@@ -295,11 +306,19 @@ def group_address_blocks(
     homes = further_homes(template)
     says_same = [_plain_words(text) for text in template.same_address_words]
     for word in template.address_row_sections:
+        headings = _headings(word, template)
+        if headings[0] != word:
+            continue  # done together with the first one
         named = [
             (index, obs)
             for index, obs in movable
             if index not in group_of
-            and names_place(obs, [word])
+            and names_place(obs, headings)
+            # A card's address is compared as a whole further below.
+            and not (
+                word.casefold() in homes
+                and obs.page_type in template.address_row_page_types
+            )
             and not _plain_words(obs.pdf_label)
             & {w.casefold() for w in template.main_address_words}
         ]

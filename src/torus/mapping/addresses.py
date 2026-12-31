@@ -37,6 +37,7 @@ from torus.mapping.rows import (
     MAIN_ADDRESS_GROUP,
     FieldObservation,
     PlannedRow,
+    further_homes,
     names_place,
 )
 from torus.readers.general_vlm.transcription import carry_sections, section_key
@@ -65,6 +66,7 @@ NOTE_SPLIT = "SPLIT FROM ONE TEXT"
 NOTE_DISTRICT = "THE DISTRICT OF THIS ADDRESS"
 NOTE_TOWN = "WITH THE TOWN"
 NOTE_DOOR = "THE NUMBER OTHER PLACES GIVE FOR THIS STREET"
+NOTE_DOOR_TWICE = "THE HOUSE NUMBER IS IN LINE 1"
 NOTE_REPEAT = "LEFT OUT, SAYS THE SAME AS ANOTHER COLUMN"
 
 _UNKNOWN = "unknown"
@@ -384,6 +386,12 @@ def _office_blocks(
     if not template.address_row_sections:
         return list(observations)
     place = template.address_row_sections[0]
+    homes_too = further_homes(template)
+    workplaces = [
+        word
+        for word in template.address_row_sections
+        if word.casefold() not in homes_too
+    ]
     home = {words(w) for w in template.main_address_words}
     others = {words(w) for w in template.secondary_sections}
 
@@ -402,8 +410,7 @@ def _office_blocks(
     offices = {
         item.text
         for item in first_line
-        if names_place(item, template.address_row_sections)
-        and not says(item.pdf_label or "", home)
+        if names_place(item, workplaces) and not says(item.pdf_label or "", home)
     }
     homes = {
         item.text
@@ -922,6 +929,18 @@ def _read_twice(left: str, right: str) -> bool:
     return bool(a and b) and SequenceMatcher(None, a, b).ratio() >= _SAME_TEXT
 
 
+def _door_once(row: dict[str, FieldValue], parts: AddressParts) -> None:
+    """Building and street filled alike repeat the house number: once is enough."""
+    door, second = (row[key] for key in parts.lines[:2])
+    number = (door.value or "").strip(" .,")
+    if not number or not number[-1].isdigit() or not second.value:
+        return
+    again = re.match(rf"{re.escape(number)}[\s,.]+(?=[^\W\d_]{{3}})", second.value)
+    if again:
+        text = second.value[again.end() :]
+        _rewrite(row, parts.lines[1], text, second, NOTE_DOOR_TWICE)
+
+
 def _finish_lines(
     row: dict[str, FieldValue],
     plan: PlannedRow,
@@ -929,6 +948,7 @@ def _finish_lines(
     parts: AddressParts,
 ) -> None:
     last = parts.lines[-1]
+    _door_once(row, parts)
     _area_last(row, parts)
     _landmark_last(row, parts)
     cell = row[last]
@@ -963,6 +983,9 @@ def _finish_lines(
         return
     if _compact(landmark.text) in _compact(f"{before} {cell.value or ''}"):
         return
+    written = {_compact(piece) for piece in f"{before}, {cell.value or ''}".split(",")}
+    if {_compact(piece) for piece in landmark.text.split(",")} - {""} <= written:
+        return  # all of it is there, in another order
     text = landmark.text.strip(" .,")
     row[last] = FieldValue(
         column_key=last,

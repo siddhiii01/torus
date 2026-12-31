@@ -47,6 +47,7 @@ from torus.mapping.rows import (
     FieldObservation,
     PlannedRow,
     RowPlan,
+    further_homes,
     names_place,
 )
 from torus.validate.format import date_parts, split_area_code
@@ -440,6 +441,13 @@ def _prefer(
     answers = [item for item in answers if _in_english(item)] or answers
     kept = [item for item in answers if not secondary(item)]
     if spec.cardinality is Cardinality.PER_PERSON:
+        # The phone beside another home only counts when there is no other.
+        elsewhere = further_homes(template)
+        kept = [
+            item
+            for item in kept
+            if not set((item.section_id or "").split("_")) & set(elsewhere)
+        ] or kept
         plain = spec.model_copy(update={"own_sections": []})
         kept = _under_a_heading(
             kept, lambda item: not is_secondary(item, template, plain)
@@ -829,7 +837,13 @@ def is_secondary(
         for word in template.secondary_sections
         if _words(word) not in own
     ) or names_place(
-        item, [w for w in template.address_row_sections if _words(w) not in own]
+        item,
+        [
+            word
+            for word in template.address_row_sections
+            # A permanent home is the person's own, also when it is the only one.
+            if _words(word) not in own and word not in template.main_address_words
+        ],
     )
 
 

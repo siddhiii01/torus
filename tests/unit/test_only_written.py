@@ -120,3 +120,76 @@ def test_a_row_without_a_first_line_keeps_its_type() -> None:
     rows = _rows(("application_form", [NAME, DOOR, STREET, *office]))
     assert [row["address_type"].value for row in rows] == ["H", "W"]
     assert rows[1]["address_line1"].value is None
+
+
+def test_permanent_and_employer_addresses_are_rows_of_their_own() -> None:
+    present, permanent, work = (
+        "Present Address",
+        "Permanent Address",
+        "Employer Details",
+    )
+    form: list[Text] = [
+        NAME,
+        (present, "Address", "12 SAMPLE LANE", "address_line1", 0.95),
+        (present, "Landmark", "NEAR OLD CLOCK TOWER", "address_line3", 0.95),
+        (present, "PIN Code", "700019", "address_pincode", 0.95),
+        (present, "Mobile no.", "9812345670", "mobile_no", 0.95),
+        (permanent, "Address", "54 HILL VIEW STREET", "address_line1", 0.95),
+        (permanent, "Landmark", "NEAR SAMPLE MARKET", "address_line3", 0.95),
+        (permanent, "PIN Code", "571401", "address_pincode", 0.95),
+        (permanent, "Mobile no.", "9767854321", "mobile_no", 0.95),
+        (work, "Employers Address", "9 MARKET ROAD", "address_line1", 0.95),
+        (work, "PIN Code", "700001", "address_pincode", 0.95),
+        ("Office", "City", "KOLKATA", "address_city", 0.95),
+    ]
+    rows = _rows(("application_form", form))
+    assert [row["address_type"].value for row in rows] == ["H1", "H2", "W"]
+    pins = [row["address_pincode"].value for row in rows]
+    assert pins == ["700019", "571401", "700001"]
+    assert "CLOCK TOWER" in (rows[0]["address_line3"].value or "")
+    assert "SAMPLE MARKET" in (rows[1]["address_line3"].value or "")
+    assert rows[2]["address_city"].value == "KOLKATA"  # one workplace, two headings
+    assert rows[0]["mobile_no"].value == "9812345670"
+
+
+def test_a_permanent_home_alone_is_the_main_address() -> None:
+    form: list[Text] = [
+        NAME,
+        ("Permanent Address", "Address", "12 SAMPLE LANE", "address_line1", 0.95),
+        ("Permanent Address", "PIN Code", "700019", "address_pincode", 0.95),
+    ]
+    (row,) = _rows(("application_form", form))
+    assert row["address_type"].value == "H"
+    assert row["address_pincode"].value == "700019"
+
+
+def test_a_sanction_date_needs_a_label_that_says_so() -> None:
+    sent: Text = ("Bank Use Only", "Sub. Date", "03/08/2016", "sanction_date", 0.95)
+    row = _rows(("application_form", [NAME, sent]))[0]
+    assert row["sanction_date"].value != "03/08/2016"
+    real: Text = ("", "*Date of Sanction", "04/08/2016", "sanction_date", 0.95)
+    row = _rows(("application_form", [NAME, sent, real]))[0]
+    assert row["sanction_date"].value == "04/08/2016"
+
+
+def test_the_back_of_a_bank_card_is_no_promissory_note() -> None:
+    back: Text = ("", "NOT VALID UNLESS SIGNED", "7001", "", 0.95)
+    form = ("application_form", [NAME])
+    assert _rows(form, ("promissory_note", [back]))[0]["dpn"].value == "No"
+    amount: Text = ("", "Rs", "25000", "", 0.95)
+    assert _rows(form, ("promissory_note", [amount]))[0]["dpn"].value == "Yes"
+
+
+def test_a_house_number_in_both_lines_is_written_once() -> None:
+    twice = "39 SAMPLE LANE"
+    form: list[Text] = [
+        NAME,
+        (HOME, "Building Name", "39", "address_line1", 0.95),
+        (HOME, "Street Name", twice, "address_line2", 0.95),
+    ]
+    row = _rows(("application_form", form))[0]
+    assert row["address_line1"].value == "39"
+    assert row["address_line2"].value == "SAMPLE LANE"
+    ordinal: Text = (HOME, "Street Name", "39TH CROSS", "address_line2", 0.95)
+    row = _rows(("application_form", [*form[:2], ordinal]))[0]
+    assert row["address_line2"].value == "39TH CROSS"

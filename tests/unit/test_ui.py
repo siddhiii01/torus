@@ -26,8 +26,11 @@ from ui.store import (
     UiError,
     read_fields,
     read_progress,
+    run_command,
     safe_stem,
 )
+
+from torus.cli import build_parser
 
 
 def _pdf(text: str = "synthetic") -> bytes:
@@ -67,9 +70,10 @@ def _finished_run(workspace: Path, folder: str, name: str, when: float) -> None:
     os.utime(stages, (when, when))
 
 
-def _engine(script: str) -> Callable[[Path, Path, bool], list[str]]:
-    def command(pdf: Path, folder: Path, resume: bool) -> list[str]:
-        return [sys.executable, "-c", script, str(folder / pdf.stem), str(resume)]
+def _engine(script: str) -> Callable[[Path, Path, bool, str], list[str]]:
+    def command(pdf: Path, folder: Path, resume: bool, method: str) -> list[str]:
+        stem = str(folder / pdf.stem)
+        return [sys.executable, "-c", script, stem, str(resume), method]
 
     return command
 
@@ -186,11 +190,12 @@ def test_run_cut_off_by_closing_is_shown_as_stopped(
 ) -> None:
     store = make_store("import time; time.sleep(60)")
     run = store.add("a.pdf", _pdf())
-    while store.get(run.id).state != "running" or store._process is None:
+    while store.get(run.id).state != "running" or not store._processes:
         time.sleep(0.02)
     store.close()
-    store._worker.join(20)
-    assert not store._worker.is_alive()
+    for worker in store._workers:
+        worker.join(20)
+        assert not worker.is_alive()
     assert make_store().get(run.id).state == "failed"
 
 
@@ -237,6 +242,122 @@ def test_a_run_in_progress_cannot_be_deleted(
     assert run.pdf.is_file()
 
 
+# Keeps writing the time, so a process that survives a stop is noticed.
+BEAT = (
+    "import sys, time\n"
+    "while True:\n"
+    "    open(sys.argv[1] + '.beat', 'w').write(str(time.time())); time.sleep(0.02)"
+)
+
+
+def _until(check: Callable[[], bool]) -> None:
+    end = time.monotonic() + 20
+    while not check():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.02)
+
+
+def test_two_run_together_and_stop_ends_only_the_chosen_one(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store(BEAT)
+    a, b, c = (store.add(f"{name}.pdf", _pdf(name)) for name in "abc")
+    beats = {run.name: run.folder / f"{run.name}.beat" for run in (a, b, c)}
+    _until(lambda: beats["a"].is_file() and beats["b"].is_file())
+    assert store.get(c.id).state == "queued"
+
+    store.stop(a.id)
+    stopped = _wait(store, a.id)
+    assert (stopped.state, stopped.message) == ("failed", "You stopped this run.")
+    # The free place goes to the one waiting, and the other keeps going.
+    _until(lambda: beats["c"].is_file())
+    last = beats["a"].stat().st_mtime_ns
+    other = beats["b"].stat().st_mtime_ns
+    _until(lambda: beats["b"].stat().st_mtime_ns > other)
+    time.sleep(0.2)
+    assert beats["a"].stat().st_mtime_ns == last
+    assert store.get(b.id).state == "running"
+
+
+def test_a_waiting_run_can_be_stopped_and_started_again(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store(BEAT)
+    first, second, waiting = (store.add(f"{n}.pdf", _pdf(n)) for n in "abc")
+    _until(lambda: len(store._processes) == 2)
+    store.stop(waiting.id)
+    assert store.get(waiting.id).state == "failed"
+    with pytest.raises(UiError):
+        store.stop(waiting.id)
+    store._command = _engine(GOOD)
+    store.retry(waiting.id)
+    store.stop(first.id)
+    assert _wait(store, waiting.id).state == "done"
+    assert store.get(second.id).state == "running"
+
+
+def test_a_file_that_is_running_cannot_be_added_again(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store(BEAT)
+    run = store.add("a.pdf", _pdf("a"))
+    for content in (_pdf("a"), _pdf("different")):
+        with pytest.raises(AlreadyRunError):
+            store.add("a.pdf", content)
+    store.stop(run.id)
+    _wait(store, run.id)
+    with pytest.raises(AlreadyRunError):
+        store.add("a.pdf", _pdf("a"))
+
+
+BOTH = (
+    "import sys; end = {'deb': '_output', 'all': '_all_fields'}[sys.argv[3]];"
+    "open(sys.argv[1] + end + '.xlsx', 'wb').close()"
+)
+
+
+def test_one_pdf_can_be_run_once_with_each_method(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store(BOTH)
+    deb = _wait(store, store.add("a.pdf", _pdf("a")).id)
+    every = _wait(store, store.add("a.pdf", _pdf("a"), "all").id)
+    assert (deb.state, deb.result.name) == ("done", "a_output.xlsx")
+    assert (every.state, every.result.name) == ("done", "a_all_fields.xlsx")
+    assert {line.id for line in store.table()} == {deb.id, every.id}
+    for method, known in (("deb", deb), ("all", every)):
+        with pytest.raises(AlreadyRunError) as refused:
+            store.add("a.pdf", _pdf("a"), method)
+        assert refused.value.run_id == known.id
+    # Deleting one leaves the other.
+    store.delete(every.id)
+    assert [line.id for line in store.table()] == [deb.id]
+    with pytest.raises(UiError):
+        store.add("b.pdf", _pdf("b"), "unknown")
+
+
+def test_each_method_starts_torus_its_own_way(tmp_path: Path) -> None:
+    deb = run_command(tmp_path / "a.pdf", tmp_path, False, "deb")
+    every = run_command(tmp_path / "a.pdf", tmp_path, True, "all")
+    assert "--ask-fields" in deb and "--all-fields" not in deb
+    assert "--all-fields" in every and "--ask-fields" not in every
+    assert "--resume" in every and "--resume" not in deb
+    for command in (deb, every):
+        build_parser().parse_args(command[3:])  # Torus accepts it
+
+
+def test_runs_saved_before_there_was_a_choice_are_deb_runs(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store()
+    run = _wait(store, store.add("a.pdf", _pdf()).id)
+    path = run.folder / "run.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["method"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert store.get(run.id).method == "deb"
+
+
 def test_not_a_pdf_is_refused(make_store: Callable[..., RunStore]) -> None:
     with pytest.raises(UiError):
         make_store().add("a.pdf", b"hello")
@@ -274,6 +395,7 @@ def test_site_serves_results_and_downloads(site: Callable[..., Any]) -> None:
     [run] = json.loads(site("/api/runs")[1])
     base = f"/api/runs/{run['id']}"
     assert site("/")[0] == 200
+    assert json.loads(site("/api/status")[1])["restart"] is False
     assert json.loads(site(base)[1])["pages"] == 1
     assert len(json.loads(site(f"{base}/fields")[1])[0]["fields"]) == 3
     assert site(f"{base}/page/1?w=100")[1][:2] == b"\xff\xd8"

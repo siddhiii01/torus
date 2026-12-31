@@ -359,10 +359,18 @@ def _can_hold(field: FieldSpec, text: TranscribedText | TranscribedItem) -> bool
         or value.rstrip().endswith(":")  # a printed label
         or (label and _normalise(value) == label and not _is_number(value))
         or label in {_normalise(known) for known in field.ask_not_labels}
+        or not _label_says(field, label)
     ):
         return False
     context = ValidationContext(column_key=field.key)
     return all(r.passed for r in run_validators(field.validators, value, context))
+
+
+def _label_says(field: FieldSpec, label: str) -> bool:
+    """The label names the field, where the template asks for that."""
+    return not field.ask_label_words or any(
+        _normalise(word) in label.split() for word in field.ask_label_words
+    )
 
 
 def _is_a_choice(field: FieldSpec, value: str) -> bool:
