@@ -163,9 +163,9 @@ layout:
     max_right_gap: 0.45
     max_below_gap: 0.25
     prefer: [right, same_row, below]
-  # Optional page-level VLM localization fallback; enable after a one-page test.
+  # The vision model reads the pages. Off, every field comes back "not found".
   vision_localization:
-    enabled: false
+    enabled: true
     reader_name: local_vlm
     candidate_padding_fraction: 0.04
     # transcribe: read overlapping page pieces, match labels in code (best for
@@ -183,9 +183,9 @@ layout:
     # small handwriting: change it only after comparing both on labelled pages.
     close_ups: always
     dense_ink_min: 0.02
-    # Pieces of a page sent at the same time. Raise it in local.yaml only if the
-    # model server allows parallel requests.
-    max_concurrent_requests: 1
+    # Pieces of a page sent at the same time: faster, not better. Set it to 1 in
+    # local.yaml if the model server does not allow parallel requests.
+    max_concurrent_requests: 4
     # Read poor-quality pages twice (cleaned and as scanned); differences go to
     # review. Doubles the requests for those pages.
     reread_poor_pages: false

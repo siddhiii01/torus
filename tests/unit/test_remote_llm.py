@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import threading
 import urllib.error
@@ -21,6 +22,7 @@ from torus.core.errors import ConfigError, ReaderError
 from torus.mapping.llm_client import build_default_llm_client
 from torus.readers.document_vlm.local_client import LocalDocumentVlmClient
 from torus.readers.general_vlm.local_vlm import LocalVlmReader
+from torus.run_log import RunLog
 
 KEY = "test-key"
 
@@ -31,6 +33,7 @@ class FakeServer:
         self.statuses: list[int] = []
         self.location: str | None = None
         self.reply = '{"text": "ok"}'
+        self.usage: dict[str, int] | None = None
         self.url = ""
 
 
@@ -50,6 +53,8 @@ def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[FakeServ
                 for part in (state.reply[:half], state.reply[half:])
             ]
             chunks.append({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+            if state.usage is not None:
+                chunks.append({"choices": [], "usage": state.usage})
             data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
             raw = (data + "data: [DONE]\n\n").encode()
             self.send_response(status)
@@ -191,3 +196,42 @@ def test_requests_are_logged_without_content_or_credentials(
     assert "attempt 2/3" in caplog.text and "replied: HTTP 200" in caplog.text
     for secret in ("private words", KEY, "user-1", server.reply):
         assert secret not in caplog.text
+
+
+def test_every_step_gets_the_tokens_of_its_own_requests(
+    server: FakeServer, tmp_path: Path
+) -> None:
+    times, saved = tmp_path / "a_times.csv", tmp_path / "a_logs.txt"
+
+    def ask() -> None:
+        remote_llm.post_chat(_remote(), {}, timeout_s=5)
+
+    with RunLog(saved, [], times) as log:
+        log("STEP 1/7 LOAD: reading the file")
+        for page in (1, 2):
+            log(f"STEP 4/7 FIND FIELDS: page {page}, looking for 3 field(s)")
+            server.usage = {"prompt_tokens": 1000 * page, "completion_tokens": 30}
+            server.statuses = [503]  # a refused try used no tokens
+            ask()
+            ask()
+        log("STEP 6/7 MAP: placing values into Excel columns")
+        server.usage = None  # this server does not say: blank, never a made-up 0
+        ask()
+        log.finish()
+
+    with times.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [(r["Step"], r["Input tokens"], r["Output tokens"]) for r in rows] == [
+        ("1", "", ""),
+        ("4", "2000", "60"),
+        ("4", "4000", "60"),
+        ("6", "", ""),
+    ]
+    totals = {
+        line.split(": ")[0].split(" ", 1)[1]: line
+        for line in saved.read_text(encoding="utf-8").splitlines()
+        if " time of " in line
+    }
+    assert "tokens" not in totals["time of step 1 LOAD"]
+    for name in ("time of step 4 FIND FIELDS", "time of all steps"):
+        assert totals[name].endswith(", 6000 tokens in, 120 out")

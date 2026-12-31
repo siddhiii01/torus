@@ -16,7 +16,13 @@ from torus.validate.lookup import district_named
 TEMPLATE = (
     load_config()
     .template("deb_v1")
-    .model_copy(update={"only_written": False, "min_model_confidence": 0.0})
+    .model_copy(
+        update={
+            "only_written": False,
+            "min_model_confidence": 0.0,
+            "client_rules": None,  # tested in test_client_rules.py
+        }
+    )
 )
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.4)
 Rows = list[dict[str, FieldValue]]

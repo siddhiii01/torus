@@ -135,10 +135,12 @@ def post_chat(
             with _opener.open(request, timeout=timeout_s) as response:
                 raw = _read_all(response, started + timeout_s).decode("utf-8")
                 status = int(response.status)
+            reply = merge_stream(raw)
             log.info(
                 f"Gemma replied: HTTP {status} in {time.perf_counter() - started:.1f}s"
+                + _tokens_used(reply)
             )
-            return status, merge_stream(raw)
+            return status, reply
         except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
             if (
                 isinstance(e, urllib.error.HTTPError)
@@ -173,6 +175,16 @@ def post_chat(
                 raise
         time.sleep(RETRY_DELAY_S)
     raise AssertionError("unreachable")
+
+
+def _tokens_used(reply: str) -> str:
+    """The end of the log line, which ``RunLog`` adds up; empty if not reported."""
+    try:
+        usage = json.loads(reply)["usage"]
+        read, written = usage["prompt_tokens"], usage["completion_tokens"]
+        return f", {read:d} tokens in, {written:d} out"
+    except (ValueError, LookupError, TypeError):
+        return ""
 
 
 def _read_all(response: Any, deadline: float) -> bytes:

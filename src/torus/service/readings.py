@@ -30,6 +30,7 @@ from torus.mapping.addresses import (
     prepare_addresses,
 )
 from torus.mapping.answers import words
+from torus.mapping.client_rules import apply_client_rules
 from torus.mapping.derived import PageFacts, best_documents_first, fill_derived
 from torus.mapping.english import in_english
 from torus.mapping.llm_client import JsonLlmClient
@@ -290,7 +291,7 @@ def build_result(
             else cell
             for key, cell in row.items()
         }
-        for row in rows
+        for row in apply_client_rules(rows, template)
     ]
     unmatched: list[UnmatchedText] = []
     for page in saved.pages:

@@ -17,6 +17,13 @@ It opens `http://127.0.0.1:8090`. Use `--port 8091` if that port is taken.
 - **Result**: PDF on the left, all template columns on the right. The page button
   beside a value shows the PDF page it was read from.
 
+- **Logs**: the black window shows the log of every run as it happens, with the PDF's name
+  in front. The full log is `<name>_logs.txt` in the run's folder.
+- **Times and tokens** (three dots): when each step started and ended, how many input and
+  output tokens the AI used in it, and the total from upload to finish. The download is
+  `<name>_times.csv`, with one line per page for steps 4 and 5. The AI reads the page in
+  step 4; step 5 only checks what it read.
+
 **DEB values**: the client's checked workbook (`Torus Documentation/DEB*.xlsx` beside
 the repo) is shown next to the extracted values. The account is found by the file name,
 or by the customer's name with other details (pages, PIN, phone, ID). Capitals, spaces

@@ -174,6 +174,11 @@ Without a calibrator a value is confirmed only by
 `confidence.confirm_by_rule` (currently on): both readers read the same text, its checks pass, the
 model was sure of it, and no other answer competes. Everything else goes to review.
 
+`client_rules` in `config/templates/deb_v1.yaml` are the client's own rules (names, house numbers,
+cities, constitution, business columns). They run after everything else, so a value they set always goes
+to review. They are on trial: measured on credit card files only and not yet accepted by the client.
+`only_written: true` in the same file switches them off, together with every other worked-out value.
+
 Crop transcription uses one structured JSON response per field, temperature zero, and a small output
 budget. Crops are resized proportionally when needed, then padded to square without stretching or
 hard binarization. The first request uses `TORUS_VLM_TIMEOUT_S` (default 600 seconds); after successful

@@ -119,7 +119,7 @@ def test_repo_starters_load_and_hash() -> None:
     assert mobile.length == 10
     assert cfg.pipeline.dpi == 300
     default_pipeline = load_pipeline(default_config_dir() / "pipeline.yaml")
-    assert default_pipeline.layout.vision_localization.enabled is False
+    assert default_pipeline.layout.vision_localization.enabled is True
     assert cfg.readers.get("stub_echo") is not None
     assert "application_form" in cfg.page_types.ids()
 

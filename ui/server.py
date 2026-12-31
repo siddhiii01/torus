@@ -172,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
                 run = self._finished(run_id)
                 read = read_all_fields if run.method == ALL else read_fields
                 self._json(read(run.result))
+            case ["api", "runs", run_id, "times"]:
+                self._json(store.times(self._finished(run_id)))
             case ["api", "runs", run_id, "deb"]:
                 self._json(self._deb(self._finished(run_id)))
             case ["api", "runs", run_id, "page", number] if number.isdecimal():
@@ -211,6 +213,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 store.as_json(run), "application/json", download=f"{run.name}.json"
             )
+        elif kind == "times":
+            path = run.output("times.csv")
+            if not path.is_file():
+                raise UiError("No step times were kept for this run.")
+            self._send(path.read_bytes(), "text/csv", download=path.name)
         elif kind == "all":
             self._send(store.as_zip(run), "application/zip", download=f"{run.name}.zip")
         else:

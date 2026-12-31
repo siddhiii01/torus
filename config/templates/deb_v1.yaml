@@ -68,11 +68,34 @@ found_labels:
 door_number_first: [address_line1, address_line2]
 same_person_names: [customer_name, person_name]
 repeat_on_address_rows: [customer_name, person_name, gender, constitution, customer_type]
-# Write only what is read, clearly, in the column's own section; work nothing out.
-only_written: true
+# Off: usual values and values worked out from others are written too, for review.
+# On: only what is read, clearly, in the column's own section; client_rules rest.
+only_written: false
 min_model_confidence: 0.5
-# Read, but not written until the client confirms the rule: remove a name to fill it.
-leave_empty: [business_type, business_industry_type, business_category]
+# Columns named here are read, but not written.
+leave_empty: []
+# Trial rules, measured on credit card files; the client still has to accept them.
+# Also: the initial of a name goes first, and a city one letter off gets its known name.
+client_rules:
+  # Not on a firm's row: there the customer and the person have different names.
+  usual_value_wins: [constitution]
+  number_prefix: "No "
+  business_type: business_type
+  industry_type: business_industry_type
+  category: business_category
+  business_words:  # checked in this order
+    - words: [manufactur, factory, fabricat, weav, handloom, garment, tyre]
+      industry: Manufacturing
+      category: Small
+    - words: [agri, farm, dairy, cattle, poultry, crop]
+      industry: Agriculture
+      category: Agri
+    - words: [trad, shop, store, vendor, dealer, merchant]
+      industry: Trading
+      category: Retail
+    - words: [service, tailor, mechanic, repair, bank, insurance, consult, transport, studio, hotel]
+      industry: Service Provider
+      category: Small
 # One address is checked as a whole: its PIN must fit its state, a missing state or
 # city follows from the PIN, and the landmark is added to the last line.
 # With only_written nothing follows from another part; only the lines are laid out.

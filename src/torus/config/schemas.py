@@ -2173,6 +2173,41 @@ class TitleCheck(BaseModel):
     )
 
 
+class BusinessWords(BaseModel):
+    """The industry and category of a business with one of these words in it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    words: list[str] = Field(
+        min_length=1, description="Beginnings of words, small letters."
+    )
+    industry: str = Field(min_length=1)
+    category: str = Field(min_length=1)
+
+
+class ClientRules(BaseModel):
+    """Values the client accepts by rule; each one is marked for review."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    usual_value_wins: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Columns whose ``if_empty`` value also replaces what was read, except "
+            "on a firm's row (customer and person have different names)."
+        ),
+    )
+    number_prefix: str = Field(
+        default="", description="Put before a first address line that is a number."
+    )
+    business_type: str = Field(min_length=1, description="Key of that column.")
+    industry_type: str = Field(min_length=1, description="Key of that column.")
+    category: str = Field(min_length=1, description="Key of that column.")
+    business_words: list[BusinessWords] = Field(
+        min_length=1, description="The first entry with a word in the text counts."
+    )
+
+
 class TemplateConfig(BaseModel):
     """Client Excel template: the only columns the engine fills.
 
@@ -2246,6 +2281,10 @@ class TemplateConfig(BaseModel):
     address_parts: AddressParts | None = Field(
         default=None,
         description="Set to complete and check each address as a whole.",
+    )
+    client_rules: ClientRules | None = Field(
+        default=None,
+        description="Clean-up and business rules; they rest while only_written is on.",
     )
     title_check: TitleCheck | None = Field(
         default=None,
@@ -2339,6 +2378,11 @@ class TemplateConfig(BaseModel):
             raise ValueError(f"template {self.id!r}: door_number_first needs 2 columns")
         unknown += [k for k in self.found_labels if k not in key_set]
         unknown += [k for k in self.same_person_names if k not in key_set]
+        if (rules := self.client_rules) is not None:
+            used = [rules.business_type, rules.industry_type, rules.category]
+            unknown += [k for k in used if k not in key_set]
+            usual = {f.key for f in self.fields if f.if_empty is not None}
+            unknown += [k for k in rules.usual_value_wins if k not in usual]
         kind_ids = {kind.id for kind in self.document_kinds}
         unknown += [
             d for f in self.fields for d in f.best_documents if d not in kind_ids

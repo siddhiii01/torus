@@ -144,6 +144,16 @@ columns), `Torus Unmatched` (text that no column took, and pages not fully read)
 label seen but nothing written, request failed, page skipped, or label not seen. It also holds the
 settings used. It has counts and codes only.
 
+## How long each step took, and its tokens
+
+`<name>_times.csv` beside each workbook has the start, end and seconds of every step, with one line
+per page for steps 4 and 5. The totals are also at the end of `<name>_logs.txt`. With `--resume` or
+`--pages` it covers only the pages read in that run.
+
+It also has the input and output tokens of each step, as counted by the remote model server (a page
+image counts as input). Blank means that the step sent nothing to the model or that the server gave no
+count. A local model is not counted. A request that failed or was cut off is not in the numbers.
+
 ## Continue a stopped run
 
 A run saves its progress after every page. Repeat the same command with `--resume`: pages already read
@@ -159,7 +169,7 @@ updates the workbook. The other pages keep their readings. The earlier readings 
 
 In `config/pipeline.yaml` under `layout.vision_localization`: `skip_empty_pieces` (on), `close_ups`
 (`dense` or `never` sends fewer images, but may cost accuracy) and `max_concurrent_requests` (also in
-`config/local.yaml`; only if the model server allows parallel requests).
+`config/local.yaml`; 4 by default, set it to 1 if the model server refuses parallel requests).
 
 ## See what is sent to the model
 

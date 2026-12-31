@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from torus.config import load_config
+from torus.config.schemas import TemplateConfig
 from torus.core.models import BBox, ExtractionResult, TranscribedText
 from torus.core.types import FieldStatus
 from torus.mapping.rows import PageOwner
@@ -16,7 +17,13 @@ from torus.validate.lookup import is_pin_area, state_of_pin
 TEMPLATE = (
     load_config()
     .template("deb_v1")
-    .model_copy(update={"only_written": False, "min_model_confidence": 0.0})
+    .model_copy(
+        update={
+            "only_written": False,
+            "min_model_confidence": 0.0,
+            "client_rules": None,  # tested in test_client_rules.py
+        }
+    )
 )
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.4)
 Texts = list[tuple[str, str, str]]
@@ -28,7 +35,9 @@ HOME: Texts = [
 ]
 
 
-def _build(*pages: tuple[str, Texts], sure: float = 0.99) -> ExtractionResult:
+def _build(
+    *pages: tuple[str, Texts], sure: float = 0.99, template: TemplateConfig = TEMPLATE
+) -> ExtractionResult:
     saved = SavedReadings(
         file_stem="scan",
         document_id="doc",
@@ -53,7 +62,7 @@ def _build(*pages: tuple[str, Texts], sure: float = 0.99) -> ExtractionResult:
             for i, (kind, texts) in enumerate(pages)
         ],
     )
-    return rebuild(saved, TEMPLATE, config_hash="x", by_rule=True)
+    return rebuild(saved, template, config_hash="x", by_rule=True)
 
 
 def _column(result: ExtractionResult, key: str) -> list[str | None]:
@@ -152,10 +161,13 @@ def test_constitution_is_read_or_the_usual_value() -> None:
     assert written.value == "Partnership Firm"
 
 
-def test_business_columns_stay_empty_for_now() -> None:
+def test_a_column_named_in_leave_empty_is_not_written() -> None:
     form: Texts = [("", "Nature of Business", "Toy shop")]
     row = _build(("application_form", form)).rows[0]
-    assert [row[key].value for key in TEMPLATE.leave_empty] == [None] * 3
+    assert row["business_type"].value == "Toy shop"
+    template = TEMPLATE.model_copy(update={"leave_empty": ["business_type"]})
+    row = _build(("application_form", form), template=template).rows[0]
+    assert row["business_type"].value is None
 
 
 @pytest.mark.parametrize(

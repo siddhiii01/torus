@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -115,6 +116,8 @@ class Run:
     document: str
     message: str = ""
     method: str = DEB
+    queued: float = 0.0  # uploaded, or "Run again" pressed; 0 = not known
+    started: float = 0.0
 
     @property
     def result(self) -> Path:
@@ -369,6 +372,20 @@ class RunStore:
         )
         return read_progress(text)
 
+    def times(self, run: Run) -> dict[str, Any]:
+        """When the run was asked for, started and ended, and each of its steps."""
+        path = run.output("times.csv")
+        steps: list[dict[str, str]] = []
+        if path.is_file():
+            with path.open(encoding="utf-8", newline="") as handle:
+                steps = list(csv.DictReader(handle))
+        return {
+            "queued": run.queued,
+            "started": run.started,
+            "finished": run.when,
+            "steps": steps,
+        }
+
     # --- running uploads ----------------------------------------------------
 
     def _save(self, run: Run, state: str, message: str = "") -> None:
@@ -385,6 +402,8 @@ class RunStore:
                 "document": run.document,
                 "message": message,
                 "method": run.method,
+                "queued": run.queued,
+                "started": run.started,
             }
             path = run.folder / STATE_FILE
             fresh = path.with_suffix(".tmp")
@@ -470,6 +489,7 @@ class RunStore:
         with self._wake:
             # The old log would show the progress of the run that stopped.
             run.output("logs.txt").unlink(missing_ok=True)
+            run.queued, run.started = time.time(), 0.0
             self._save(run, "queued")
             self._queue.append((run.id, resume))
             self._wake.notify()
@@ -483,6 +503,7 @@ class RunStore:
                     return
                 run_id, resume = self._queue.popleft()
                 run = self.get(run_id)
+                run.started = time.time()
                 self._save(run, "running")
             try:
                 code = self._execute(run, resume)
@@ -516,7 +537,33 @@ class RunStore:
                 self._processes[run.id] = process
                 if self._closed or run.id in self._stopping:
                     process.terminate()
+            # Its own thread: a click in the black window holds up printing there,
+            # which must not hold up the run.
+            threading.Thread(
+                target=self._show_log, args=(run, process), daemon=True
+            ).start()
             return process.wait()
+
+    @staticmethod
+    def _show_log(run: Run, process: subprocess.Popen[bytes]) -> None:
+        """Print the run's log in the window of the UI while it is written."""
+        shown = 0
+        while True:
+            ended = process.poll() is not None  # asked first, to get the last lines
+            try:
+                with (run.folder / CONSOLE_FILE).open("rb") as console:
+                    console.seek(shown)
+                    new = console.read()
+            except FileNotFoundError:  # deleted from the table
+                return
+            new = new[: new.rfind(b"\n") + 1]  # a half-written line waits
+            shown += len(new)
+            for line in new.decode("utf-8", errors="replace").splitlines():
+                if line.strip():
+                    print(f"[{run.name}] {line}", flush=True)
+            if ended:
+                return
+            time.sleep(0.5)
 
     @staticmethod
     def _reason(run: Run, code: int) -> str:
@@ -602,7 +649,7 @@ class RunStore:
         ) as archive:
             archive.write(run.pdf, run.pdf.name)
             archive.writestr(f"{run.name}.json", self.as_json(run))
-            others = ("readings.json", "stages.json", "logs.txt")
+            others = ("readings.json", "stages.json", "times.csv", "logs.txt")
             for path in (run.result, *map(run.output, others)):
                 if path.is_file():
                     archive.write(path, path.name)

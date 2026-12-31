@@ -69,7 +69,7 @@ const FIELD = {
 
 // --- three dots -------------------------------------------------------------
 
-const KINDS = [["pdf", "PDF"], ["excel", "Excel"], ["json", "JSON"]];
+const KINDS = [["pdf", "PDF"], ["excel", "Excel"], ["json", "JSON"], ["times", "Times and tokens"]];
 const fileLink = (run, kind) => `/api/runs/${run.id}/download/${kind}`;
 
 /** onDeleted runs after the line is deleted or its run stopped. */
@@ -427,6 +427,7 @@ async function viewFile(mine, id, kind) {
       const read = await api(`runs/${id}/fields`);
       body = run.method === "all" ? listSheet(read.fields) : excelSheet(read);
     }
+    else if (kind === "times") body = timesSheet(run, await api(`runs/${id}/times`));
     else {
       const data = await api(`runs/${id}/download/json`);
       body = el("pre.scroll.json", { tabIndex: 0 }, JSON.stringify(data, null, 2));
@@ -441,6 +442,39 @@ async function viewFile(mine, id, kind) {
   } catch (error) {
     if (mine === visit) app.replaceChildren(el("div.page", {}, back(), errorBox(error)));
   }
+}
+
+/** Upload to finish, and the AI's tokens. Steps 4 and 5 repeat for every page, so their pages are added up. */
+function timesSheet(run, { queued, started, finished, steps }) {
+  if (!steps.length) return el("p.empty", {}, "No step times were kept for this run.");
+  const long = (seconds) => (seconds < 60 ? `${seconds.toFixed(1)} s`
+    : `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60)} s`);
+  const clock = (time) => new Date(time * 1000).toLocaleTimeString("en-GB");
+  const sum = (rows) => rows.reduce((total, row) => total + Number(row.Seconds), 0);
+  // Blank, not 0: a step without AI, or a run made before tokens were counted.
+  const tokens = (rows) => ["Input tokens", "Output tokens"].map((column) => {
+    const total = rows.reduce((all, row) => all + Number(row[column] || 0), 0);
+    return total ? total.toLocaleString("en-GB") : "";
+  });
+  const names = new Map(run.steps);
+  const lines = [...new Set(steps.map((row) => row.Step))].sort().map((number) => {
+    const rows = steps.filter((row) => row.Step === number);
+    return [number, names.get(Number(number)) ?? rows[0].Name, rows[0].Page ? String(rows.length) : "",
+      rows[0].Started.slice(11), rows.at(-1).Finished.slice(11), long(sum(rows)), ...tokens(rows)];
+  });
+  if (queued) {
+    const rest = Math.max(0, finished - started - sum(steps));
+    lines.unshift(["", "Wait for a free place", "", clock(queued), clock(started), long(started - queued), "", ""]);
+    lines.push(["", "Start and close the program", "", "", "", long(rest), "", ""],
+      ["", "Total, from upload to finish", "", clock(queued), clock(finished), long(finished - queued), ...tokens(steps)]);
+  }
+  const read = new Set(steps.filter((row) => row.Step === "4").map((row) => row.Page)).size;
+  return el("div.scroll", { tabIndex: 0 },
+    read < run.pages ? el("p.soft", {}, `Only ${read} of ${run.pages} pages were read in this run; `
+      + "the others were read before it was continued and are not in these times and tokens.") : null,
+    el("table.fields", {},
+      el("thead", {}, el("tr", {}, ...["Step", "Name", "Pages", "Started", "Finished", "Time", "Input tokens", "Output tokens"].map((t) => el("th", {}, t)))),
+      el("tbody", {}, ...lines.map((cells) => el("tr", {}, ...cells.map((text) => el("td", {}, text)))))));
 }
 
 function columnLetters(number) {
@@ -591,7 +625,8 @@ function viewer(run, extracted, deb) {
   const draw = () => {
     const fields = rows[current]?.fields ?? [];
     const shown = onlyFilled ? fields.filter((field) => field.value || field.deb) : fields;
-    const filled = fields.filter((field) => field.value).length;
+    // Some blank columns hold the words "Not found".
+    const filled = fields.filter((field) => field.value && field.status !== "missing").length;
     const rowButtons = rows.length < 2 ? [] : rows.map((row, index) => {
       const type = row.onlyDeb ? row.debType
         : row.fields.find((field) => field.key === "address_type")?.value;

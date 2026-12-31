@@ -638,6 +638,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 log_path=log_path,
                 readings_path=folder / f"{name}_readings.json",
                 stages_path=folder / f"{name}_stages.json",
+                times_path=folder / f"{name}_times.csv",
                 images_path=(
                     folder / "images" / name
                     if getattr(args, "save_images", False)
@@ -810,6 +811,7 @@ def _run_pipeline(
     readings_path: Path | None = None,
     stages_path: Path | None = None,
     images_path: Path | None = None,
+    times_path: Path | None = None,
 ) -> int:
     from torus.config import load_config
     from torus.consensus.calibrate import Calibrator
@@ -1063,7 +1065,7 @@ def _run_pipeline(
                 names={f.key: f.excel_header for f in template.fields},
                 find_words=finder,
             )
-        run_log = RunLog(log_path, [path.name for path in inputs])
+        run_log = RunLog(log_path, [path.name for path in inputs], times_path)
         with run_log:
             run_log(
                 "SETTINGS: "
@@ -1090,7 +1092,9 @@ def _run_pipeline(
 
         assert args.out is not None
         if all_fields:
-            return _write_all_fields(everything, args.out, run_log)
+            code = _write_all_fields(everything, args.out, run_log)
+            run_log.finish()
+            return code
         run_log("STEP 7/7 WRITE EXCEL: saving the results")
         template_xlsx = args.template_xlsx
         if template_xlsx is None:
@@ -1106,6 +1110,7 @@ def _run_pipeline(
         run_log(f"full log: {run_log.path}")
         if stages_path is not None:
             run_log(f"why each column was filled or empty: {stages_path}")
+        run_log.finish()
         if args.stage_funnel:
             counts = report.funnel.counts()
             print("Funnel counts (measured survivors):")

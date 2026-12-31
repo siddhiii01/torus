@@ -181,7 +181,7 @@ def write_label_matches(
             (item.page_number, item.region_id), ""
         )
         reader_text = dict(item.reader_outputs)
-        values: tuple[str | int | float | None, ...] = (
+        box_values: tuple[str | int | float | None, ...] = (
             item.page_number,
             item.stage,
             excel_field,
@@ -197,7 +197,7 @@ def write_label_matches(
             ", ".join(item.dissenting_readers),
             item.min_column_agreement,
         )
-        for column, value in enumerate(values, start=1):
+        for column, value in enumerate(box_values, start=1):
             cell = ocr_sheet.cell(row=row_number, column=column, value=value)
             if isinstance(value, str):
                 cell.data_type = "s"

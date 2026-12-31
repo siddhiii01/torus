@@ -586,14 +586,14 @@ def _finish(
     pin_state = state_of_pin(pin)
     if states.canonical(row[parts.state].value or "") is None:
         if city is not None and city.state:
-            _fill(row, parts.state, city.state, row[parts.city], NOTE_FROM_CITY)
+            fill_cell(row, parts.state, city.state, row[parts.city], NOTE_FROM_CITY)
         elif pin_state is not None:
-            _fill(row, parts.state, pin_state, row[parts.pin], NOTE_FROM_PIN)
+            fill_cell(row, parts.state, pin_state, row[parts.pin], NOTE_FROM_PIN)
     _state_from_district(row, parts, pages)
     if not row[parts.city].value:
         named = {c.name: c for c in big_cities().values() if c.pin_prefix == pin[:3]}
         if len(named) == 1:
-            _fill(row, parts.city, next(iter(named)), row[parts.pin], NOTE_FROM_PIN)
+            fill_cell(row, parts.city, next(iter(named)), row[parts.pin], NOTE_FROM_PIN)
     _plain_digits(row, parts)
     _fit_std_code(row, parts)
     _district_as_city(row, plan, template, parts)
@@ -841,7 +841,7 @@ def _noted(cell: FieldValue, note: str) -> str:
     return "; ".join(filter(None, [note, cell.reason]))
 
 
-def _fill(
+def fill_cell(
     row: dict[str, FieldValue], key: str, text: str, source: FieldValue, note: str
 ) -> None:
     old = row[key]
@@ -921,7 +921,7 @@ def _fit_std_code(row: dict[str, FieldValue], parts: AddressParts) -> None:
         or _digits(code.value).lstrip("0") == known.lstrip("0")
     ):
         return
-    _fill(row, parts.std_code, known, row[parts.city], NOTE_CITY_CODE)
+    fill_cell(row, parts.std_code, known, row[parts.city], NOTE_CITY_CODE)
 
 
 def _read_twice(left: str, right: str) -> bool:
@@ -1115,7 +1115,7 @@ def fill_usual_values(
                 continue
             sources = [updated[k] for k in rule.when_any if updated[k].value]
             if sources:
-                _fill(updated, spec.key, rule.value, sources[0], NOTE_USUAL)
+                fill_cell(updated, spec.key, rule.value, sources[0], NOTE_USUAL)
         result.append(updated)
     return result
 

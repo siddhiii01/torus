@@ -26,6 +26,7 @@ def template() -> TemplateConfig:
                 "leave_empty": [],
                 "only_written": False,
                 "min_model_confidence": 0.0,
+                "client_rules": None,  # tested in test_client_rules.py
             }
         )
     )

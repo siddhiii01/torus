@@ -170,6 +170,13 @@ def district_named(text: str, state: str | None) -> str | None:
     return close[0] if len(close) == 1 else None
 
 
+def districts_of(state: str | None) -> list[str]:
+    """Every district of a state; none when the state is not known."""
+    official = known_states().canonical(state) if state else None
+    entries = [entry for found in _districts().values() for entry in found]
+    return [district for district, where in entries if where == official]
+
+
 def state_of_district(text: str) -> str | None:
     """The state of the district this text names, when only one state has it."""
     said = _sound(_DISTRICT_WORDS.sub(" ", text))

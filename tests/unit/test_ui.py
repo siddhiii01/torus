@@ -316,6 +316,42 @@ BOTH = (
 )
 
 
+def test_the_window_shows_the_log_while_a_pdf_is_run(
+    make_store: Callable[..., RunStore], capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = make_store(
+        "import time; print('STEP 1/7 LOAD', flush=True); time.sleep(60)"
+    )
+    run = store.add("a.pdf", _pdf())
+    seen = ""
+    end = time.monotonic() + 20
+    while "[a] STEP 1/7 LOAD" not in seen:
+        assert time.monotonic() < end, "the log was not shown"
+        time.sleep(0.05)
+        seen += capsys.readouterr().out
+    assert store.get(run.id).state == "running"
+
+
+TIMED = (
+    "import sys; "
+    "open(sys.argv[1] + '_times.csv', 'w').write("
+    "'Step,Name,Page,Started,Finished,Seconds\\n1,LOAD,,a,b,2.50\\n'); " + GOOD
+)
+
+
+def test_times_cover_the_wait_and_every_step(
+    make_store: Callable[..., RunStore],
+) -> None:
+    store = make_store(TIMED)
+    before = time.time()
+    run = _wait(store, store.add("a.pdf", _pdf()).id)
+    times = store.times(run)
+    assert before <= times["queued"] <= times["started"] <= times["finished"]
+    assert times["finished"] <= time.time()
+    [step] = times["steps"]
+    assert (step["Step"], step["Name"], step["Seconds"]) == ("1", "LOAD", "2.50")
+
+
 def test_one_pdf_can_be_run_once_with_each_method(
     make_store: Callable[..., RunStore],
 ) -> None:
@@ -391,7 +427,9 @@ def site(
     server.server_close()
 
 
-def test_site_serves_results_and_downloads(site: Callable[..., Any]) -> None:
+def test_site_serves_results_and_downloads(
+    site: Callable[..., Any], tmp_path: Path
+) -> None:
     [run] = json.loads(site("/api/runs")[1])
     base = f"/api/runs/{run['id']}"
     assert site("/")[0] == 200
@@ -402,12 +440,19 @@ def test_site_serves_results_and_downloads(site: Callable[..., Any]) -> None:
     assert site(f"{base}/page/2")[0] == 400
     assert json.loads(site(f"{base}/download/json")[1])["file"] == "one.pdf"
     assert site(f"{base}/download/pdf")[1][:4] == b"%PDF"
+    # Made before times were kept.
+    assert json.loads(site(f"{base}/times")[1])["steps"] == []
+    assert site(f"{base}/download/times")[0] == 400
+    (tmp_path / "output_a" / "one_times.csv").write_text("Step\n1\n")
+    assert json.loads(site(f"{base}/times")[1])["steps"] == [{"Step": "1"}]
+    assert site(f"{base}/download/times")[1].startswith(b"Step")
     names = zipfile.ZipFile(BytesIO(site(f"{base}/download/all")[1])).namelist()
     assert set(names) == {
         "one.pdf",
         "one.json",
         "one_output.xlsx",
         "one_stages.json",
+        "one_times.csv",
     }
 
 
