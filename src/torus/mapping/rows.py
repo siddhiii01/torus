@@ -90,6 +90,10 @@ class FieldObservation(BaseModel):
         description="Its label was read on a page type this column does not expect.",
     )
     second_reader_agrees: bool | None = None
+    in_place: bool = Field(
+        default=False,
+        description="The page itself shows that the answer belongs on it.",
+    )
     page_quality: float | None = None
     model_confidence: float | None = None
     second_look: SecondLook | None = None
@@ -391,6 +395,7 @@ def group_address_blocks(
                 for i in indexes
                 if is_address(observations[i])
                 and (observations[i].model_confidence or 0.0) >= _CLEARLY_READ
+                and observations[i].second_look not in ("changed", "doubted")
             ]
         )
         main_houses, _ = _house_and_pins(known)
@@ -535,6 +540,19 @@ def plan_rows(
         if obs.address_group is not None and obs.address_group not in groups[person]:
             groups[person].append(obs.address_group)
 
+    # The phone written in the block of a further home belongs to that home's row.
+    beside_home: dict[tuple[int | None, str], list[FieldObservation]] = {}
+    for person in persons:
+        homes = [g for g in further_homes(template) if g in groups[person]]
+        for obs in list(person_obs[person]):
+            spec = template.field(obs.column_key)
+            home = next(
+                (g for g in homes if g in (obs.section_id or "").split("_")), None
+            )
+            if home and spec is not None and spec.type is FieldType.PHONE_IN:
+                person_obs[person].remove(obs)
+                beside_home.setdefault((person, home), []).append(obs)
+
     # Pass 2: build rows, one per (person, address group).
     rows: list[PlannedRow] = []
     for person in persons:
@@ -548,6 +566,8 @@ def plan_rows(
             if group_index == 0:
                 for obs in pack_obs + person_obs[person]:
                     values.setdefault(obs.column_key, []).append(obs)
+            for obs in beside_home.get((person, group or ""), []):
+                values.setdefault(obs.column_key, []).append(obs)
             for obs in address_obs[person]:
                 if obs.address_group is None and group is not None:
                     continue

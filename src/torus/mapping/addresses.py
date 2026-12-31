@@ -79,6 +79,7 @@ _SPACED_NUMBER = re.compile(r"\d[\d\s.\-]*\d")
 _CLEAR = 0.5
 _LANDMARK_LETTERS = 3  # a name such as T.V.S.
 _FULL_NUMBER_DIGITS = 8
+_WITH_AREA_CODE = 10  # without the leading 0
 _FEW_LETTERS = 4  # an area name, not a stray letter
 _LONG_STREET = 6
 _TWO_PLACES = 2
@@ -141,13 +142,91 @@ def prepare_addresses(
     parts = template.address_parts
     if parts is None:
         return list(observations)
-    moved = _office_blocks(pages, observations, template, parts)
+    joined = (
+        _parts_in_order(pages, observations, template, parts)
+        if template.asked
+        else observations
+    )
+    moved = _office_blocks(pages, joined, template, parts)
     moved = _plain_numbers(moved, template, parts)
     moved = _landmark_blocks(pages, moved, template, parts)
     moved = _whole_on_card(pages, moved, template, parts)
     moved = _whole_on_form(pages, moved, template, parts)
+    moved = _whole_in_further_home(pages, moved, template, parts)
     moved = _taken_out_of_text(moved, template, parts)
     return [*moved, *_districts_beside(pages, moved, template, parts)]
+
+
+def _parts_in_order(
+    pages: Sequence[tuple[int, Sequence[TranscribedText]]],
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+    parts: AddressParts,
+) -> list[FieldObservation]:
+    """One address that the model returned in pieces, put back over the lines.
+
+    Answers that follow each other in one block and name the same line twice are not
+    rival readings but parts of it. They keep their order: the first part is line 1,
+    the last one the area, the rest the street. Two parts of a landmark are joined.
+    """
+    specs = [template.field(key) for key in parts.lines]
+    landmarks = {_compact(label) for label in parts.landmark_labels}
+    printed = {
+        _compact(label) for spec in specs if spec is not None for label in spec.synonyms
+    }
+    result = list(observations)
+    for index, texts in pages:
+        runs: list[list[TranscribedText]] = []
+        before: tuple[object, ...] | None = None
+        for text in carry_sections(texts):
+            if text.second_look == "doubted" or _compact(text.value) in printed:
+                continue  # corrected further down, or only the form's own label
+            block: tuple[object, ...] | None = None
+            if text.asked_field in parts.lines and text.second_look != "changed":
+                landmark = _compact(text.label) in landmarks
+                block = (section_key(text.section), text.piece, landmark)
+            if block is not None and block == before:
+                runs[-1].append(text)
+            elif block is not None:
+                runs.append([text])
+            before = block
+        for run in runs:
+            named = {(t.asked_field, _compact(t.value)) for t in run}
+            if len(named) == len({field for field, _ in named}):
+                continue  # each line was read once
+            values = list(dict.fromkeys(t.value.strip(" ,") for t in run))
+            joined = ", ".join(values)
+            if any(
+                _compact(a) in _compact(b) for a in values for b in values if a != b
+            ) or OTHER_SCRIPT.search(joined):
+                continue  # the same words twice, not two parts
+            if _compact(run[0].label) in landmarks:
+                placed = [(template.field(run[0].asked_field or ""), joined)]
+            elif any(c.isdigit() for c in values[0]):
+                *street, last = values[1:]
+                lines = [values[0], *([", ".join(street)] if street else []), last]
+                placed = list(zip(specs, lines, strict=False))
+            else:
+                continue
+            section = section_key(run[0].section)
+            old = [
+                item
+                for item in result
+                if item.page_index == index
+                and (item.section_id or _UNKNOWN) == section
+                and (item.column_key, _compact(item.text)) in named
+                and words(item.pdf_label or "") in {words(t.label) for t in run}
+            ]
+            if not old:
+                continue
+            gone = {id(item) for item in old}
+            result = [item for item in result if id(item) not in gone]
+            result += [
+                _checked(old[0], spec, value, run[0].label)
+                for spec, value in placed
+                if spec is not None
+            ]
+    return result
 
 
 def _landmark_blocks(
@@ -318,6 +397,58 @@ def _whole_on_form(
         if piece.strip()
     )
     return result if alike else list(observations)
+
+
+def _whole_in_further_home(
+    pages: Sequence[tuple[int, Sequence[TranscribedText]]],
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+    parts: AddressParts,
+) -> list[FieldObservation]:
+    """The parents' or permanent address, read as one text with commas.
+
+    Only under its own heading, when no line of that block was read, and only with a
+    house number in front: that is line 1, the last part is the area, the rest the
+    street.
+    """
+    specs = [template.field(key) for key in parts.lines]
+    first = specs[0]
+    result = list(observations)
+    if first is None or len(specs) < _TWO_PLACES:
+        return result
+    homes = set(further_homes(template))
+    landmarks = {_compact(label) for label in parts.landmark_labels}
+    beside = {item.page_index: item for item in observations if not item.doubtful_page}
+    has_lines = {
+        (item.page_index, item.section_id)
+        for item in observations
+        if item.column_key in parts.lines and _compact(item.pdf_label) not in landmarks
+    }
+    for index, texts in pages:
+        here = beside.get(index)
+        if here is None or here.page_type not in first.look_in:
+            continue
+        for text in carry_sections(texts):
+            block = (index, section_key(text.section))
+            pieces = [p.strip(" .") for p in text.value.split(",") if p.strip(" .")]
+            if (
+                text.asked_field not in parts.lines
+                or not homes & set(block[1].split("_"))
+                or block in has_lines
+                or len(pieces) < _TWO_PLACES
+                or _DOOR_FIRST.fullmatch(pieces[0]) is None
+                or OTHER_SCRIPT.search(text.value)
+            ):
+                continue
+            has_lines.add(block)
+            item = _from_text(text, here, first, pieces[0], text.label)
+            result.append(item)
+            *street, last = pieces[1:]
+            placed = [", ".join(street), last] if street else [last]
+            for spec, value in zip(specs[1:], placed, strict=False):
+                if spec is not None:
+                    result.append(_checked(item, spec, value, text.label))
+    return result
 
 
 def _from_text(
@@ -917,6 +1048,7 @@ def _fit_std_code(row: dict[str, FieldValue], parts: AddressParts) -> None:
     if (
         known is None
         or len(_digits(number.value)) != _FULL_NUMBER_DIGITS
+        or len(known.lstrip("0")) + _FULL_NUMBER_DIGITS != _WITH_AREA_CODE
         or not all(check.passed for check in number.validator_results)
         or _digits(code.value).lstrip("0") == known.lstrip("0")
     ):

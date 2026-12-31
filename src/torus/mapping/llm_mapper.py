@@ -71,6 +71,7 @@ REASON_NO_USABLE = "no_usable_answer"
 REASON_FURTHER_VALUE = "further_value_of"
 REASON_AREA_CODE = "written_together_with"
 REASON_CITY_CODE = "NOT READ: STD CODE OF THE CITY"
+NOTE_STILL_UNSURE = "READ TWICE, STILL UNSURE: PLEASE CHECK"
 REASON_OFF_ROUTE = "FOUND ON AN UNEXPECTED PAGE TYPE"
 
 _STATUS_RANK = {
@@ -89,7 +90,7 @@ _GUESS = 0.3
 _SURE = 0.5  # below this the model itself doubts a character
 _KNOWN_LABEL = 0.88
 _IN_BRACKETS = re.compile(r"\([^)]*\)")
-_CITY_NUMBER_DIGITS = 8  # a two-digit area code leaves eight digits
+_FULL_NUMBER_DIGITS = 10  # a landline with its STD code, without the 0
 _MOBILE_DIGITS = 10  # without +91
 _SAME_STREET = 0.75  # more alike than this: the street was read twice
 _STREET_LETTERS = 3
@@ -266,7 +267,15 @@ class LlmFieldMapper:
                 chosen[spec.key], notes[spec.key] = _prefer(
                     spec, template, found, filler, own_block=own_block
                 )
-                if _read_unsurely(chosen[spec.key], template.min_model_confidence):
+                if not _read_unsurely(chosen[spec.key], template.min_model_confidence):
+                    pass
+                elif _seen_again(chosen[spec.key]) or _worth_a_check(
+                    chosen[spec.key], template.keep_doubtful_from
+                ):
+                    notes[spec.key] = "; ".join(
+                        filter(None, [NOTE_STILL_UNSURE, notes[spec.key]])
+                    )
+                else:
                     chosen[spec.key] = []
                     notes[spec.key] = "NOT USED, READ UNSURELY: " + _listing(found)
         read = row.values
@@ -279,7 +288,12 @@ class LlmFieldMapper:
             )
             if conflict is not None:
                 # Names differ in spelling only too often: those a person compares.
-                if template.only_written and spec.type is not FieldType.NAME:
+                if (
+                    template.only_written
+                    and template.keep_doubtful_from is None
+                    and spec.type is not FieldType.NAME
+                    and not _one_description(spec, conflict, candidates)
+                ):
                     conflict = conflict.model_copy(
                         update={
                             "value": None,
@@ -334,7 +348,7 @@ class LlmFieldMapper:
                     spec.area_code_into,
                     read,
                     result,
-                    from_city=not template.only_written,
+                    from_city=not template.only_written or spec.area_code_from_city,
                 )
         for spec in fields:
             result[spec.key] = _in_client_words(spec, result[spec.key])
@@ -388,6 +402,37 @@ def _read_unsurely(chosen: Sequence[FieldObservation], limit: float) -> bool:
     return len(known) == len(chosen) > 0 and max(known) < limit
 
 
+def _seen_again(chosen: Sequence[FieldObservation]) -> bool:
+    """A closer look found this answer too, so it is on the paper: a person checks it.
+
+    When that look settled nothing, only a reading that was more than a guess counts.
+    """
+    return any(
+        item.second_look in ("same", "changed", "doubted")
+        and not any(c.validator_name == "short_text" for c in item.validator_results)
+        or (item.second_look == "unclear" and (item.model_confidence or 0.0) >= _GUESS)
+        for item in chosen
+    )
+
+
+def _worth_a_check(chosen: Sequence[FieldObservation], limit: float | None) -> bool:
+    """An unsure answer a person can check: it was read, and it passes its checks."""
+    return limit is not None and any(
+        (item.model_confidence or 0.0) >= limit
+        and item.second_look != "not_found"
+        and all(check.passed for check in item.validator_results)
+        and not _is_printed_list(item)
+        for item in chosen
+    )
+
+
+def _is_printed_list(item: FieldObservation) -> bool:
+    """ "Home / Car Loan" beside a field of any words: a choice nobody ticked."""
+    return "/" in item.text and any(
+        check.validator_name == "short_text" for check in item.validator_results
+    )
+
+
 def contested(old: FieldValue, new: FieldValue) -> FieldValue:
     """An empty cell where other places in the file say something else."""
     note = f"NOT SURE, LEFT EMPTY: read as {old.value}, elsewhere {new.value}"
@@ -404,8 +449,8 @@ def contested(old: FieldValue, new: FieldValue) -> FieldValue:
 
 def _only_what_was_read(before: Row, after: Row, template: TemplateConfig) -> Row:
     """With ``only_written`` a correction from other pages empties the cell."""
-    if not template.only_written:
-        return after
+    if not template.only_written or template.keep_doubtful_from is not None:
+        return after  # it was read on several pages, and is marked for a check
     return {
         key: contested(before[key], cell) if cell.value != before[key].value else cell
         for key, cell in after.items()
@@ -483,12 +528,14 @@ def _prefer(
         if not kept:
             return [], "NOT USED: " + _listing(found)
     kept = fitting or kept
-    if spec.min_model_confidence:
+    limit = spec.min_model_confidence
+    if template.keep_doubtful_from is not None:
+        limit = min(limit, template.keep_doubtful_from)  # written for a check
+    if limit:
         kept = [
             item
             for item in kept
-            if item.model_confidence is None
-            or item.model_confidence >= spec.min_model_confidence
+            if item.model_confidence is None or item.model_confidence >= limit
         ]
         if not kept:
             return [], "NOT USED, READ UNSURELY: " + _listing(found)
@@ -643,7 +690,9 @@ def _is_known_label(label: str, spec: FieldSpec) -> bool:
 def _is_elsewhere(spec: FieldSpec, item: FieldObservation) -> bool:
     """Read on a page type this column is not expected on."""
     return item.off_route or (
-        item.page_type is not None and item.page_type not in spec.look_in
+        not item.in_place
+        and item.page_type is not None
+        and item.page_type not in spec.look_in
     )
 
 
@@ -801,7 +850,7 @@ def _compact(text: str) -> str:
 def _is_answer(
     item: FieldObservation, template: TemplateConfig, filler: set[tuple[int, str]]
 ) -> bool:
-    return not (
+    return item.in_place or not (
         is_unticked_choice(item.text)
         or _words(item.text) in {_words(text) for text in template.never_answers}
         or (item.page_index, _words(item.text)) in filler
@@ -883,6 +932,7 @@ def _place_further_values(
             not free
             or item.doubtful_page
             or item.off_route
+            or _read_unsurely([item], template.min_model_confidence)
             or (not own_block and is_secondary(item, template, strict))
             or not _is_answer(item, template, filler)
             or not item.validator_results
@@ -960,12 +1010,11 @@ def _area_code_of_city(spec: FieldSpec, code_key: str, result: Row) -> None:
     city = result.get(spec.area_code_city or "")
     if city is None or not city.value or not city.evidence:
         return
-    if len(_compact(cell.value or "")) != _CITY_NUMBER_DIGITS or not all(
-        check.passed for check in cell.validator_results
-    ):
+    if not all(check.passed for check in cell.validator_results):
         return
     code = std_codes().get(normalise_place(city.value))
-    if code is not None:
+    digits = len(_compact(cell.value or ""))
+    if code is not None and len(code.lstrip("0")) + digits == _FULL_NUMBER_DIGITS:
         result[code_key] = FieldValue(
             column_key=code_key,
             value=code,
@@ -1293,6 +1342,20 @@ def _label_rank(label: str, ordered: Sequence[str]) -> int:
     return scores.index(max(scores))
 
 
+_TELLING_WORD = 4  # letters; shorter words, such as "of", are shared by chance
+
+
+def _one_description(
+    spec: FieldSpec, chosen: FieldValue, candidates: Sequence[FieldObservation]
+) -> bool:
+    """Whether all texts describe one thing: each shares a word with the fullest."""
+    if not spec.prefer_fuller:
+        return False
+    own = set(_words(str(chosen.value or "")).split())
+    telling = {word for word in own if len(word) >= _TELLING_WORD}
+    return all(telling & set(_words(item.text).split()) for item in candidates)
+
+
 def _conflict_value(
     spec: FieldSpec, candidates: Sequence[FieldObservation], support: Sequence[str]
 ) -> FieldValue | None:
@@ -1315,14 +1378,15 @@ def _conflict_value(
         for item in alternatives
     )
 
-    def likeness(item: FieldObservation) -> tuple[float, int]:
+    def likeness(item: FieldObservation) -> tuple[float, int, float]:
+        sure = item.model_confidence or 0.0
         if spec.prefer_fuller:
-            return (float(len(_words(item.text).split())), 0)
+            return (float(len(_words(item.text).split())), 0, sure)
         own = _compact(item.text)
         total = sum(SequenceMatcher(None, own, other).ratio() for other in support)
         digits = sum(ch.isdigit() for ch in own)
         # Of two equally supported dates or numbers, the more complete one.
-        return (round(total, 6), digits if spec.type in _DIGIT_TYPES else 0)
+        return (round(total, 6), digits if spec.type in _DIGIT_TYPES else 0, sure)
 
     best = max(alternatives, key=likeness)  # the first one read, on a tie
     return FieldValue(

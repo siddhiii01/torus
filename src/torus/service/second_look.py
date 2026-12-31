@@ -7,8 +7,9 @@ is added beside it, and the rules that fill the columns choose between the two.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from PIL import Image
@@ -16,11 +17,13 @@ from PIL import Image
 from torus.config.schemas import FieldSpec, TemplateConfig
 from torus.core.models import (
     TRANSCRIPTION_METHOD,
+    WORKED_OUT_LABEL,
     BBox,
     FieldLocalization,
     TranscribedText,
     ValidationContext,
 )
+from torus.core.types import FieldType
 from torus.mapping.answers import (
     NOT_APPLICABLE,
     edit_distance,
@@ -28,8 +31,10 @@ from torus.mapping.answers import (
     words,
 )
 from torus.output.page_images import Word, WordFinder, label_places
+from torus.readers.general_vlm.ask_fields import description_for_reading
 from torus.readers.general_vlm.second_look import (
     EMPTY,
+    NOT_VISIBLE,
     READ,
     UNCLEAR,
     Question,
@@ -59,6 +64,27 @@ TITLE_DIFFERS = "does not fit the title"
 # A second reading further away than this is about another row, not this answer.
 _OTHER_ROW_SHARE = 0.4
 _OTHER_ROW_MIN = 2
+_LINE_START = 0.45  # share of the page width
+_NUMBER_CHECKS = frozenset(
+    {
+        "indian_mobile",
+        "indian_landline",
+        "std_code",
+        "indian_pin",
+        "date",
+        "pan",
+        "aadhaar",
+        "epic",
+        "driving_licence",
+        "passport",
+        "ration_card",
+        "cin",
+        "account_number",
+    }
+)
+_NEARLY_CERTAIN = 0.95
+_BACKED_MIN = 5  # letters and digits; shorter texts are found anywhere by chance
+_WORD_GAP = 0.012  # share of the page width between two words of one phrase
 _GUESS = 0.5  # below this the model itself thinks another text is as likely
 _ROW = 0.008  # answers of one row differ this much in height on the page
 _LETTER_MAX = 0.02  # share of the page width one printed letter can take
@@ -110,10 +136,22 @@ def passes(text: str, fields: Sequence[FieldSpec], page_type: str | None) -> boo
     )
 
 
+def _is_number(spec: FieldSpec) -> bool:
+    return not _NUMBER_CHECKS.isdisjoint(spec.validators)
+
+
 def find_doubts(
-    pages: Sequence[SavedPage], template: TemplateConfig, *, below: float
+    pages: Sequence[SavedPage],
+    template: TemplateConfig,
+    *,
+    below: float,
+    only_unsure: bool = False,
 ) -> dict[int, list[_Doubt]]:
-    """Places to read again, by page index."""
+    """Places to read again, by page index.
+
+    ``only_unsure``: only answers the model was less sure of than ``below``, for a
+    column that is written, and not those it read surely at another place.
+    """
     ignored = {words(text) for text in (*template.never_answers, *NOT_APPLICABLE)}
     usable = [p for p in pages if not (p.doubtful or p.unread or p.skipped)]
     items = [
@@ -151,6 +189,36 @@ def find_doubts(
             for other in items
         ):
             item.reasons.add(DIFFERS)
+    sure = {
+        (spec.key, item.value)
+        for item in items
+        for spec in item.fields
+        if UNSURE not in item.reasons
+    }
+
+    named = {
+        spec.key
+        for item in items
+        for spec in item.fields
+        if spec.type is FieldType.NAME and UNSURE not in item.reasons
+    }
+
+    def worth_asking(item: _Item, spec: FieldSpec) -> bool:
+        """Not a column left empty, and not one that a sure reading settles."""
+        if spec.key in template.leave_empty or spec.key in named:
+            return False
+        number = _is_number(spec)
+        if number and item.reasons & {CHECK_FAILED, DIFFERS}:
+            return True  # a model can be sure of a misread digit
+        return UNSURE in item.reasons and (spec.key, item.value) not in sure
+
+    def wanted(group: list[_Item]) -> bool:
+        if not only_unsure:
+            return any(item.reasons for item in group)
+        return all(item.text.label != WORKED_OUT_LABEL for item in group) and any(
+            worth_asking(item, spec) for item in group for spec in item.fields
+        )
+
     found: dict[int, list[_Doubt]] = {}
     for page in usable:
         own = [item for item in items if item.page == page.index]
@@ -158,16 +226,19 @@ def find_doubts(
             _Doubt(
                 items=group,
                 text=group[0].text,
-                fields=group[0].fields,
+                fields=list(
+                    {spec.key: spec for i in group for spec in i.fields}.values()
+                )
+                if group[0].text.asked_field is not None
+                else group[0].fields,
                 reasons=set().union(*(item.reasons for item in group)),
             )
             for group in _places(own)
-            if any(item.reasons for item in group)
-            and all(item.text.second_look is None for item in group)
+            if wanted(group) and all(item.text.second_look is None for item in group)
         ]
         have = {spec.key for item in own for spec in item.fields}
         routed = fields_for_page(template, page.page_type, page.also_types)
-        for blank in page.empty:
+        for blank in () if only_unsure else page.empty:
             fields = fields_for_label(blank.label, routed)
             if fields and not have & {spec.key for spec in fields}:
                 have |= {spec.key for spec in fields}  # a repeated label: ask once
@@ -187,10 +258,17 @@ def _items(page: SavedPage, template: TemplateConfig) -> list[_Item]:
     )
     carried = carry_sections(page.texts)
     whole = {id(text) for text in drop_cut_answers(carried)}
+
+    def fields_of(text: TranscribedText) -> list[FieldSpec]:
+        # A number that failed its check has no column yet, but it was meant for one.
+        return fields_for_text(text, routed) or [
+            spec for spec in routed if spec.key == text.asked_field and _is_number(spec)
+        ]
+
     return [
         _Item(page.index, position, text, fields)
         for position, text in zip(order, carried, strict=True)
-        if id(text) in whole and (fields := fields_for_text(text, routed))
+        if id(text) in whole and (fields := fields_of(text))
     ]
 
 
@@ -203,12 +281,20 @@ def _places(items: Sequence[_Item]) -> list[list[_Item]]:
     groups: list[list[_Item]] = []
     for item in items:
         for group in groups:
-            if all(_same_row(item, other) for other in group):
+            if all(_same_answer(item, o) or _same_row(item, o) for o in group):
                 group.append(item)
                 break
         else:
             groups.append([item])
     return groups
+
+
+def _same_answer(left: _Item, right: _Item) -> bool:
+    """One answer that the model named for several fields."""
+    a, b = left.text, right.text
+    return a.asked_field is not None and (
+        (a.piece, a.section, a.label, a.value) == (b.piece, b.section, b.label, b.value)
+    )
 
 
 def _same_row(left: _Item, right: _Item) -> bool:
@@ -221,6 +307,8 @@ def _same_row(left: _Item, right: _Item) -> bool:
         and b.piece.y0 < a.piece.y1
         and words(a.label) == words(b.label)
         and len(sections) < 2
+        # Lines 1 and 2 of an address can stand under one label.
+        and (a.asked_field is None or a.asked_field == b.asked_field)
         and (left.value == right.value or same_but_misread(left.value, right.value))
     )
 
@@ -300,6 +388,17 @@ def _downwards(rows: Sequence[tuple[int, float]]) -> list[tuple[int, float]]:
     return max(best, key=len, default=[])
 
 
+def _printed_alone(label: BBox, on_page: Sequence[Word]) -> bool:
+    """False inside a longer phrase: "city" in "Years at current city"."""
+    height = label.y1 - label.y0
+    return not any(
+        sum(ch.isalpha() for ch in text) > 1
+        and abs((box.y0 + box.y1) - (label.y0 + label.y1)) < height
+        and -_WORD_GAP < label.x0 - box.x1 < _WORD_GAP
+        for text, box in on_page
+    )
+
+
 def make_question(
     doubt: _Doubt, on_page: Sequence[Word], labels: Mapping[int, BBox]
 ) -> Question:
@@ -311,7 +410,18 @@ def make_question(
         only = _labels(text, on_page)
         label = only[0] if len(only) == 1 else None
     value = next((i.text.value_box for i in doubt.items if i.text.value_box), None)
+    asked = text.asked_field is not None
+    if asked and label is not None and not _printed_alone(label, on_page):
+        label = None
     band, close, located = pictures(label, value, text.piece)
+    if asked and located:
+        # The strip it was read from always holds the right heading; the close-ups
+        # rest on local OCR, which can take a repeated label for this one.
+        if value is None and len(close) == 1:
+            # Beside the right edge an answer can go on at the start of the next line.
+            start = BBox(x0=0.0, y0=close[0].y0, x1=_LINE_START, y1=close[0].y1)
+            close = (*close, start)
+        band = text.piece
     return Question(
         label=text.label,
         section=text.section,
@@ -319,6 +429,52 @@ def make_question(
         band=band,
         close=close,
         located=located,
+        wanted=_wanted(doubt),
+        simple=asked,
+    )
+
+
+def _address_lines(doubt: _Doubt) -> set[str]:
+    """The address columns the model named; empty when labels are matched in code."""
+    return {
+        spec.key
+        for spec in doubt.fields
+        if spec.type is FieldType.ADDRESS
+        and any(item.text.asked_field == spec.key for item in doubt.items)
+    }
+
+
+def _wanted(doubt: _Doubt) -> str:
+    """Which part to return. An address that was not split is wanted whole."""
+    if doubt.text.asked_field is None:
+        return ""
+    if len(_address_lines(doubt)) > 1:
+        return "The whole address."
+    return doubt.fields[0].short_description or description_for_reading(doubt.fields[0])
+
+
+def _proven(
+    page: SavedPage, doubt: _Doubt, answer: SecondAnswer, elsewhere: Collection[str]
+) -> bool:
+    """Whether something besides the second look itself speaks for its answer.
+
+    Two readings by one model differ: which is right cannot be told from how sure it
+    was. So the first one stays unless the new one was also read at another place, it
+    alone passes the format check, or only letters changed and it is nearly certain.
+    """
+    second = compact_text(answer.value)
+    if len(second) >= _BACKED_MIN and any(second in other for other in elsewhere):
+        return True
+    if (answer.confidence or 0.0) < _NEARLY_CERTAIN:
+        return False
+    if all(_is_number(spec) for spec in doubt.fields):
+        return passes(answer.value, doubt.fields, page.page_type) and not any(
+            passes(item.text.value, doubt.fields, page.page_type)
+            for item in doubt.items
+        )
+    numbers = re.findall(r"[\d/\-]*\d", answer.value)
+    return any(
+        re.findall(r"[\d/\-]*\d", item.text.value) == numbers for item in doubt.items
     )
 
 
@@ -329,14 +485,12 @@ def _was_a_guess(doubt: _Doubt) -> bool:
     )
 
 
-def _about_same_answer(first: str, second: str) -> bool:
+def _about_same_answer(first: str, second: str, *, whole: bool = True) -> bool:
+    """``whole`` False: a longer text around the answer is not that answer."""
     longest = max(len(first), len(second))
-    return (
-        first in second
-        or second in first
-        or edit_distance(first, second)
-        <= max(_OTHER_ROW_MIN, _OTHER_ROW_SHARE * longest)
-    )
+    return (whole and (first in second or second in first)) or edit_distance(
+        first, second
+    ) <= max(_OTHER_ROW_MIN, _OTHER_ROW_SHARE * longest)
 
 
 def apply_answer(
@@ -347,27 +501,40 @@ def apply_answer(
     *,
     below: float,
     on_page: Sequence[Word] = (),
+    elsewhere: Collection[str] = (),
 ) -> tuple[SavedPage, str]:
     """The page with the second reading recorded, and what came of it."""
     texts = list(page.texts)
+    asked = doubt.text.asked_field is not None
 
     def mark(item: _Item, state: str, confidence: float | None = None) -> None:
         old = texts[item.position]
         update: dict[str, object] = {"second_look": state}
-        if confidence is not None:
+        # The same words again prove how they are written, not that they are the
+        # answer: a printed choice reads the same every time.
+        choice = asked and any("short_text" in f.validators for f in doubt.fields)
+        if confidence is not None and not choice:
             update["model_confidence"] = max(confidence, old.model_confidence or 0.0)
         texts[item.position] = old.model_copy(update=update)
 
+    # It stays an answer for the fields that the model named for the first one.
+    named = list(dict.fromkeys(item.text.asked_field for item in doubt.items))
+    line = bool(_address_lines(doubt))
+
     def added(value: str) -> None:
-        new = TranscribedText(
-            section=doubt.text.section,
-            label=doubt.text.label,
-            value=value,
-            piece=question.band if question.located else doubt.text.piece,
-            model_confidence=answer.confidence,
-            second_look="changed",
-        )
-        texts.extend(place_texts([new], on_page))
+        new = [
+            TranscribedText(
+                section=doubt.text.section,
+                label=doubt.text.label,
+                value=value,
+                piece=question.band if question.located else doubt.text.piece,
+                asked_field=key,
+                model_confidence=answer.confidence,
+                second_look="changed",
+            )
+            for key in named or [None]
+        ]
+        texts.extend(place_texts(new, on_page))
 
     second = compact_text(answer.value)
     if not doubt.items:
@@ -381,15 +548,25 @@ def apply_answer(
             return page, "still empty"
         added(answer.value)
         return page.model_copy(update={"texts": texts}), "filled"
+    if asked and answer.outcome in (EMPTY, NOT_VISIBLE):
+        for item in doubt.items:
+            mark(item, "not_found")
+        return page.model_copy(update={"texts": texts}), "not found again"
     if answer.outcome in (UNCLEAR, EMPTY):
         for item in doubt.items:
             mark(item, "unclear")
         return page.model_copy(update={"texts": texts}), "unclear"
     if answer.outcome != READ:
         return page, "not answered"
-    if not any(_about_same_answer(item.value, second) for item in doubt.items) and not (
-        # A first reading that was a guess is no measure for the second one.
+    if not any(
+        _about_same_answer(item.value, second, whole=not line) for item in doubt.items
+    ) and not (
+        # A first reading that was a guess is no measure for the second one. Any text
+        # passes as an address line, so there the two have to be alike.
+        # With a named field nothing unlike the first reading is taken over.
         question.located
+        and not asked
+        and not line
         and _was_a_guess(doubt)
         and (answer.confidence or 0.0) >= below
         and passes(answer.value, doubt.fields, page.page_type)
@@ -401,9 +578,30 @@ def apply_answer(
             piece=question.band,
             model_confidence=answer.confidence,
         )
+        if asked:
+            for item in doubt.items:
+                mark(item, "unclear")
         return page.model_copy(
-            update={"set_aside": [*page.set_aside, aside]}
+            update={"texts": texts, "set_aside": [*page.set_aside, aside]}
         ), "another row"
+    if (
+        asked
+        and not any(item.value == second for item in doubt.items)
+        and not _proven(page, doubt, answer, elsewhere)
+    ):
+        for item in doubt.items:
+            mark(item, "unclear")
+        aside = doubt.text.model_copy(
+            update={
+                "value": answer.value,
+                "model_confidence": answer.confidence,
+                "asked_field": None,
+                "value_box": None,
+            }
+        )
+        return page.model_copy(
+            update={"texts": texts, "set_aside": [*page.set_aside, aside]}
+        ), "different, first kept"
     agreed = False
     for item in doubt.items:
         same = item.value == second
@@ -422,12 +620,15 @@ def look_twice(
     ask: Ask,
     *,
     below: float,
+    only_unsure: bool = False,
     find_words: WordFinder | None = None,
     say: Callable[[str], None] = lambda message: None,
     on_page: Callable[[SavedPage], None] = lambda page: None,
 ) -> dict[int, SavedPage]:
     """Read every doubtful answer once more; returns the pages that changed."""
-    doubts = find_doubts(list(pages.values()), template, below=below)
+    doubts = find_doubts(
+        list(pages.values()), template, below=below, only_unsure=only_unsure
+    )
     changed: dict[int, SavedPage] = {}
     reasons = Counter(r for group in doubts.values() for d in group for r in d.reasons)
     say(
@@ -435,7 +636,8 @@ def look_twice(
         f"{len(doubts)} page(s)"
         + "".join(f"; {name}: {count}" for name, count in sorted(reasons.items()))
     )
-    for index, group in doubts.items():
+    for number, (index, group) in enumerate(doubts.items()):
+        say(f"second look: {number}/{len(doubts)} page(s) done")
         if index not in images:
             continue
         try:
@@ -458,7 +660,19 @@ def look_twice(
         outcomes: Counter[str] = Counter()
         for (doubt, question), answer in zip(pairs, answers, strict=True):
             page, outcome = apply_answer(
-                page, doubt, question, answer, below=below, on_page=on_paper
+                page,
+                doubt,
+                question,
+                answer,
+                below=below,
+                on_page=on_paper,
+                elsewhere=[
+                    compact_text(text.value)
+                    for other in pages.values()
+                    for text in other.texts
+                    if (other.index, words(text.label))
+                    != (index, words(doubt.text.label))
+                ],
             )
             outcomes[outcome] += 1
         page = page.model_copy(update={"requests": page.requests + len(pairs)})

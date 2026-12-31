@@ -1172,6 +1172,13 @@ class VisionLocalizationConfig(BaseModel):
             "closer pictures and the rule for that kind of answer. One request each."
         ),
     )
+    short_prompts: bool = Field(
+        default=False,
+        description=(
+            "mode=ask: short instructions and each field's short_description, "
+            "instead of the long rules and full descriptions."
+        ),
+    )
     second_look_below: float = Field(
         default=0.9,
         ge=0.0,
@@ -1979,6 +1986,14 @@ class FieldSpec(BaseModel):
         default=False,
         description="Also use value_pattern beside a label no column knows.",
     )
+    area_code_from_city: bool = Field(
+        default=False,
+        description=(
+            "When no STD code was read beside this number, write the public code of "
+            "the city on the row, for a person to check. Also with only_written: "
+            "models often skip the small box the code stands in."
+        ),
+    )
     area_code_into: str | None = Field(
         default=None,
         description="Column that takes the STD code written together with a landline.",
@@ -2032,6 +2047,13 @@ class FieldSpec(BaseModel):
             "Date for a date of birth; an empty text means no label at all."
         ),
     )
+    short_description: str = Field(
+        default="",
+        description=(
+            "One or two plain sentences for the model when short_prompts is on. "
+            "The full description stays the reference for people."
+        ),
+    )
     ask_label_words: list[str] = Field(
         default_factory=list,
         description=(
@@ -2044,6 +2066,14 @@ class FieldSpec(BaseModel):
         description=(
             "Document kinds whose answer beats one from any other page, such as "
             "the sanction ticket for the sanction date."
+        ),
+    )
+    youngest: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Date of birth: one that makes the customer younger than this when the "
+            "papers were signed is another date, such as a card's issue. 0: off."
         ),
     )
     if_empty: IfEmpty | None = Field(
@@ -2188,6 +2218,16 @@ class TemplateConfig(BaseModel):
     row_key: RowKeyConfig | None = Field(
         default=None,
         description="Eval row alignment; when null, rows align by index.",
+    )
+    keep_doubtful_from: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "only_written: a value that was read, but unsurely or not the same at "
+            "every place, is written and marked for a check instead of leaving the "
+            "cell empty. Below this confidence it stays empty. None: always empty."
+        ),
     )
     only_written: bool = Field(
         default=False,

@@ -205,7 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Ask the model again about every doubtful answer, with closer pictures. "
-            "One extra request per answer; the count is shown when it starts."
+            "One extra request per answer; the count is shown when it starts. With "
+            "--ask-fields only answers the model was unsure of."
         ),
     )
     run.add_argument(
@@ -750,12 +751,26 @@ def _unfinished(readings_path: Path, partial_path: Path) -> SavedReadings | None
 
 
 def _with_second_look(config: TorusConfig) -> TorusConfig:
-    """The same settings with the second reading of doubtful answers switched on."""
+    """The same settings with the second reading of doubtful answers switched on.
+
+    With --ask-fields the short prompts are used as well. Pages read with the long
+    ones must not be reused then, so the settings get their own hash.
+    """
+    from torus.config import compute_config_hash
+
     layout = config.pipeline.layout
-    vision = layout.vision_localization.model_copy(update={"second_look": True})
+    asking = layout.vision_localization.mode == "ask"
+    vision = layout.vision_localization.model_copy(
+        update={"second_look": True, "short_prompts": asking}
+    )
     layout = layout.model_copy(update={"vision_localization": vision})
     pipeline = config.pipeline.model_copy(update={"layout": layout})
-    return config.model_copy(update={"pipeline": pipeline})
+    update: dict[str, object] = {"pipeline": pipeline}
+    if asking:
+        update["config_hash"] = compute_config_hash(
+            pipeline, config.readers, config.page_types, config.templates
+        )
+    return config.model_copy(update=update)
 
 
 def _with_ask_fields(config: TorusConfig) -> TorusConfig:
@@ -831,13 +846,6 @@ def _run_pipeline(
 
     try:
         config = load_config(args.config_dir)
-        if args.ask_fields and args.second_look:
-            print(
-                "torus run: --ask-fields is a trial of one reading alone; run it "
-                "without --second-look",
-                file=sys.stderr,
-            )
-            return 2
         all_fields = getattr(args, "all_fields", False)
         if all_fields and (
             args.ask_fields
@@ -853,6 +861,8 @@ def _run_pipeline(
                 file=sys.stderr,
             )
             return 2
+        if args.ask_fields:
+            config = _with_ask_fields(config)
         if args.second_look:
             config = _with_second_look(config)
         if all_fields and not _copies_pages(config):
@@ -862,8 +872,6 @@ def _run_pipeline(
                 file=sys.stderr,
             )
             return 2
-        if args.ask_fields:
-            config = _with_ask_fields(config)
         if args.rectangles_only and args.ocr_only:
             print(
                 "torus run: choose either --rectangles-only or --ocr-only",
@@ -1040,6 +1048,8 @@ def _run_pipeline(
                 everything.append(saved)
 
             ctx.on_readings = collect
+        if args.ask_fields and args.second_look:
+            ctx.find_places = _local_word_finder()
         if localization_cfg.second_reader or images_path is not None:
             finder = _local_word_finder()
             if localization_cfg.second_reader and localization_cfg.enabled:

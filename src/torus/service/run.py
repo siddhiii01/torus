@@ -456,6 +456,8 @@ class RunContext:
     # Words with positions from a reader on this machine: exact places and a
     # second reading for transcribed values.
     find_words: WordFinder | None = None
+    # The same, only to find the place of an answer for its second look.
+    find_places: WordFinder | None = None
     # Saves the images sent to the model, only when asked for.
     images: PageImages | None = None
 
@@ -2622,7 +2624,8 @@ def process_file(
                     ),
                 ),
                 below=vision.second_look_below,
-                find_words=ctx.find_words,
+                only_unsure=vision.mode == "ask",
+                find_words=ctx.find_words or ctx.find_places,
                 say=lambda message: say(f"{path.name}: {message}"),
                 on_page=keep,
             )

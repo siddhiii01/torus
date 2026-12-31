@@ -155,17 +155,11 @@ progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .fields td { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .fields .field { width: 25%; color: var(--soft); }
 .fields .value { font-weight: 600; }
-.fields .value, .fields .deb { width: 24%; }
-.fields .deb b { margin-right: 6px; }
-.fields .same, .mark-same { color: var(--ok); }
-.fields .same { background: #f1faf4; }
-.fields .different, .mark-different { color: var(--bad); }
-.fields .different { background: #fdf1ef; }
-.fields .missing:not(.chip), .mark-missing { color: var(--check); }
-.fields td.missing { background: #fff7e8; }
+.fields .value { width: 36%; }
 .method { display: inline-block; border: 1px solid #a9c9c6; color: var(--accent); font-size: 13px;
   border-radius: 5px; padding: 1px 9px; white-space: nowrap; }
 .method.all { border-color: #b9a9dc; color: #5a3d9a; background: #f6f3fd; }
+.method.twice { border-color: #e0b56a; color: #8a5200; background: #fff8ea; }
 .ways { border: 0; margin: 22px 0 0; padding: 0; display: grid; gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
 .ways[hidden], .drop[hidden] { display: none; }
@@ -177,10 +171,6 @@ progress { width: 100%; height: 8px; accent-color: var(--accent); }
 .way input { accent-color: var(--accent); margin-top: 4px; }
 .fields.everything td, .fields.everything th { width: auto; }
 .fields.everything td.value { width: 34%; }
-.deb-line { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px;
-  color: var(--soft); }
-.deb-line [class^=mark] { font-weight: 600; }
-.only-deb { border-style: dashed; }
 .fields .number { color: var(--soft); font-variant-numeric: tabular-nums; }
 .fields button { padding: 1px 9px; color: var(--accent); white-space: nowrap; }
 .fields tr.chosen { background: var(--accent-soft); }

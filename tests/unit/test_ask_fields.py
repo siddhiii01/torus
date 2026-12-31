@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from PIL import Image
 
-from torus.cli import _with_ask_fields, main
+from torus.cli import _with_ask_fields, _with_second_look
 from torus.config import load_config
 from torus.config.schemas import FieldSpec, VisionLocalizationConfig
 from torus.core.errors import ReaderError
@@ -240,11 +239,15 @@ def test_trial_changes_only_the_reading_and_gets_its_own_hash() -> None:
     assert CONFIG.pipeline.layout.vision_localization.mode == "transcribe"
 
 
-def test_trial_refuses_a_second_look(tmp_path: Path) -> None:
-    source = tmp_path / "page.png"
-    Image.new("RGB", (40, 40), "white").save(source)
-    command = ["run", str(source), "--template", "deb_v1", "--out", str(tmp_path)]
-    assert main([*command, "--ask-fields", "--second-look"]) == 2
+def test_a_second_look_can_follow_the_trial() -> None:
+    vision = _with_second_look(
+        _with_ask_fields(CONFIG)
+    ).pipeline.layout.vision_localization
+    assert (vision.mode, vision.second_look, vision.second_look_below) == (
+        "ask",
+        True,
+        0.9,
+    )
 
 
 def _sure(

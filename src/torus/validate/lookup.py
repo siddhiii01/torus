@@ -56,7 +56,7 @@ def normalise_place(text: str) -> str:
 
 @lru_cache(maxsize=1)
 def std_codes() -> dict[str, str]:
-    """City -> STD code, for cities whose landline numbers have eight digits."""
+    """City -> STD code. Code (without its 0) and number are ten digits together."""
     path = lookups_dir() / STD_CODES_FILE
     try:
         with path.open(encoding="utf-8", newline="") as handle:

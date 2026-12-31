@@ -152,10 +152,12 @@ def test_constitution_is_read_or_the_usual_value() -> None:
     assert written.value == "Partnership Firm"
 
 
-def test_business_columns_stay_empty_for_now() -> None:
-    form: Texts = [("", "Nature of Business", "Toy shop")]
+def test_only_the_written_business_column_is_filled() -> None:
+    form: Texts = [("", "Nature of Business", "Toy shop"), ("", "Category", "Small")]
     row = _build(("application_form", form)).rows[0]
-    assert [row[key].value for key in TEMPLATE.leave_empty] == [None] * 3
+    left = ("business_industry_type", "business_category")
+    assert [row[key].value for key in left] == [None] * 2
+    assert row["business_type"].value == "Toy shop"
 
 
 @pytest.mark.parametrize(

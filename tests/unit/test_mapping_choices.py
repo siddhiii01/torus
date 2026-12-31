@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from torus.config import load_config
@@ -111,7 +113,7 @@ def test_std_code_of_the_city_only_beside_a_sound_landline(
     assert other.value == "044" and "READ AS: 011" in (other.reason or "")
     assert code("23456789", "Smallville").value is None
     assert code("2345678", "Chennai").value is None
-    assert set(map(len, std_codes().values())) == {3}
+    assert all(re.fullmatch(r"0[1-9]\d{1,3}", code) for code in std_codes().values())
 
 
 def test_a_number_other_pages_agree_on_replaces_a_near_miss(

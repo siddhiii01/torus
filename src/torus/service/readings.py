@@ -9,7 +9,9 @@ is written only beside it and never logged.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+import re
+from collections.abc import Collection, Sequence
+from datetime import date
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -23,7 +25,8 @@ from torus.core.models import (
     UnmatchedText,
     ValidationContext,
 )
-from torus.core.types import FieldStatus
+from torus.core.protocols import Row
+from torus.core.types import FieldStatus, FieldType
 from torus.mapping.addresses import (
     fill_usual_values,
     finish_addresses,
@@ -35,22 +38,29 @@ from torus.mapping.english import in_english
 from torus.mapping.llm_client import JsonLlmClient
 from torus.mapping.llm_mapper import LlmFieldMapper
 from torus.mapping.rows import (
+    MAIN_ADDRESS_GROUP,
     FieldObservation,
     PageOwner,
+    PlannedRow,
     group_address_blocks,
     plan_rows,
 )
 from torus.readers.general_vlm.transcription import (
     OFF_ROUTE,
+    compact_text,
     locate_off_route,
     locate_texts,
     unmatched_texts,
 )
 from torus.service.confirm import confirm_cells
 from torus.service.consistency import mark_doubts, name_workplaces
+from torus.service.same_file import settle_small_slips, tidy_lines, typed_copy_first
+from torus.validate.format import parse_date
+from torus.validate.lookup import big_cities, known_states, normalise_place
 from torus.validate.registry import run_validators
 
 REASON_LEFT_EMPTY = "LEFT EMPTY FOR NOW (leave_empty in the template)"
+NOTE_FIRST_KEPT = "FIRST READING KEPT"
 
 
 class SavedPage(BaseModel):
@@ -238,20 +248,383 @@ def page_facts(
     ]
 
 
-def build_result(
+_COUNTRY_CODE = re.compile(r"\s*\+?\s*91[\s\-]*(?=(?:\d[\s\-]*){10}$)")
+_STRAY_LETTER = re.compile(r"[A-Za-z]\s?(\d{9,18})")
+
+
+def _plain_numbers(
+    observations: Sequence[FieldObservation],
+    saved: SavedReadings,
+    template: TemplateConfig,
+) -> list[FieldObservation]:
+    """Numbers without what is only printed beside them; no digit is changed.
+
+    The country code before the ten digits of a mobile number, and one letter before
+    an account number when the same digits stand without it at another place. An
+    account number that fails its check is taken from another place that ends in the
+    same digits, and a mobile number on the telephone line goes to the mobiles.
+    """
+    if not template.asked:
+        return list(observations)
+    everywhere = [compact_text(t.value) for page in saved.pages for t in page.texts]
+    numbers = {
+        number
+        for page in saved.pages
+        for t in page.texts
+        for number in re.findall(rf"\d{{{_SAME_NUMBER},}}", t.value)
+    }
+    mobile = next((f for f in template.fields if "indian_mobile" in f.validators), None)
+    result: list[FieldObservation] = []
+    for item in observations:
+        spec = template.field(item.column_key)
+        text = item.text
+        if spec is not None and "indian_mobile" in spec.validators:
+            text = _COUNTRY_CODE.sub("", text)
+        elif (
+            spec is not None
+            and mobile is not None
+            and "indian_landline" in spec.validators
+            and (behind := _CODE_AND_MOBILE.fullmatch(text.strip()))
+        ):
+            # A mobile number written on the telephone line, after the area code.
+            text, spec = behind[1], mobile
+        elif spec is not None and spec.type is FieldType.ACCOUNT:
+            text = _account(item, everywhere, numbers)
+        if spec is not None and text != item.text:
+            context = ValidationContext(
+                column_key=spec.key,
+                document_id=saved.document_id,
+                page_types=(item.page_type,) if item.page_type else (),
+            )
+            item = item.model_copy(
+                update={
+                    "column_key": spec.key,
+                    "text": text,
+                    "validator_results": run_validators(spec.validators, text, context),
+                }
+            )
+        result.append(item)
+    return result
+
+
+def _named_by_model(
+    pages: Sequence[tuple[int, Sequence[TranscribedText]]],
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+) -> list[FieldObservation]:
+    """A field that takes any short text needs the model's choice, not only a label.
+
+    Nothing else can tell an answer from a printed heading beside the same label.
+    """
+    named = {
+        (index, text.asked_field, compact_text(text.value))
+        for index, texts in pages
+        for text in texts
+    }
+    loose = {
+        f.key
+        for f in template.fields
+        if "short_text" in f.validators and f.type is not FieldType.ENUM
+    }
+    return [
+        item
+        for item in observations
+        if item.column_key not in loose
+        or (item.page_index, item.column_key, compact_text(item.text)) in named
+    ]
+
+
+_NUMBER_WORDS = frozenset(
+    re.findall(
+        r"[a-z]+",
+        "zero one two three four five six seven eight nine ten eleven twelve "
+        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty "
+        "thirty forty fifty sixty seventy eighty ninety hundred thousand lakh "
+        "lakhs lac lacs crore crores and only rs rupees",
+    )
+)
+_IN_BRACKETS = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*")
+
+
+def _without_other_kinds(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """Fields of any short text: an amount in words or a bracketed note is no answer."""
+    loose = {f.key for f in template.fields if "short_text" in f.validators}
+    return [
+        item
+        for item in observations
+        if item.column_key not in loose
+        or not (
+            _IN_BRACKETS.fullmatch(item.text)
+            or set(re.findall(r"[a-z]+", item.text.lower())) <= _NUMBER_WORDS
+        )
+    ]
+
+
+def _grown_up(
+    pages: Sequence[tuple[int, Sequence[TranscribedText]]],
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+) -> list[FieldObservation]:
+    """No date of birth of a child: it is another date on the same paper."""
+    signed = sorted(
+        day.year
+        for _, texts in pages
+        for text in texts
+        if compact_text(text.label) in ("date", "dated", "dt")
+        and isinstance(day := parse_date(text.value), date)
+    )
+    if not signed:
+        return list(observations)
+    year = signed[len(signed) // 2]
+    limits = {f.key: year - f.youngest for f in template.fields if f.youngest}
+    return [
+        item
+        for item in observations
+        if item.column_key not in limits
+        or not isinstance(day := parse_date(item.text), date)
+        or day.year <= limits[item.column_key]
+    ]
+
+
+def _passbook_accounts(
+    saved: SavedReadings, template: TemplateConfig
+) -> list[FieldObservation]:
+    """The account number printed on a passbook, whatever kind the page was given.
+
+    Account numbers of card, telephone and other bills stay out: only a page that
+    calls itself a passbook counts.
+    """
+    kind = next((k for k in template.document_kinds if k.id == "passbook"), None)
+    spec = next((f for f in template.fields if f.type is FieldType.ACCOUNT), None)
+    if kind is None or spec is None:
+        return []
+    words = [compact_text(word) for word in kind.words]
+    labels = {compact_text(label) for label in spec.synonyms}
+    found: list[FieldObservation] = []
+    for page in saved.pages:
+        if page.doubtful or page.page_type not in kind.page_types:
+            continue
+        told = [compact_text(f"{t.section} {t.label} {t.value}") for t in page.texts]
+        if not any(word in text for word in words for text in told):
+            continue
+        for number, text in enumerate(page.texts):
+            if compact_text(text.label) not in labels:
+                continue
+            context = ValidationContext(
+                column_key=spec.key,
+                document_id=saved.document_id,
+                page_types=(page.page_type,),
+            )
+            checks = run_validators(spec.validators, text.value, context)
+            if not all(check.passed for check in checks):
+                continue
+            found.append(
+                FieldObservation(
+                    column_key=spec.key,
+                    region_id=f"passbook:{page.index}:{number}",
+                    page_index=page.index,
+                    bbox=text.value_box or text.piece,
+                    pdf_label=text.label,
+                    text=text.value,
+                    confidence=0.0,
+                    anchored=True,
+                    page_type=page.page_type,
+                    in_place=True,
+                    validator_results=checks,
+                    page_quality=page.quality,
+                    model_confidence=text.model_confidence,
+                    second_look=text.second_look,
+                )
+            )
+    return found
+
+
+def _account_on_most_pages(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """Of two sound account numbers, the one that more pages show; else both stay."""
+    pages: dict[tuple[str, str], set[int]] = {}
+    for item in observations:
+        spec = template.field(item.column_key)
+        if (
+            spec is not None
+            and spec.type is FieldType.ACCOUNT
+            and not item.doubtful_page
+            and all(check.passed for check in item.validator_results)
+        ):
+            key = (item.column_key, compact_text(item.text))
+            pages.setdefault(key, set()).add(item.page_index)
+    best: dict[str, set[str]] = {}
+    for column in {column for column, _ in pages}:
+        most = max(len(seen) for (c, _), seen in pages.items() if c == column)
+        best[column] = {
+            n for (c, n), seen in pages.items() if c == column and len(seen) == most
+        }
+    return [
+        item.model_copy(update={"doubt": "another account number is on more pages"})
+        if len(best.get(item.column_key, ())) == 1
+        and compact_text(item.text) not in best[item.column_key]
+        and item.doubt is None
+        else item
+        for item in observations
+    ]
+
+
+def _account(
+    item: FieldObservation, everywhere: Sequence[str], numbers: Collection[str]
+) -> str:
+    """The account number of an answer that also holds something else."""
+    text = item.text
+    stray = _STRAY_LETTER.fullmatch(text.strip())
+    if stray and any(other.startswith(stray[1]) for other in everywhere):
+        return stray[1]
+    if all(check.passed for check in item.validator_results):
+        return text
+    first, *more = (part.strip() for part in text.split("/"))
+    if more and re.fullmatch(rf"\d{{{_SAME_NUMBER},}}", first):
+        return first  # two accounts written in one place
+    digits = re.sub(r"\D", "", text)
+    whole = max((n for n in numbers if n.endswith(digits)), key=len, default="")
+    if len(digits) >= _SAME_NUMBER and all(
+        whole.endswith(n) for n in numbers if n.endswith(digits)
+    ):
+        return whole or text
+    return text
+
+
+_CODE_AND_MOBILE = re.compile(r"0\d{2,4}[\s\-/]+([6-9]\d{9})")
+_SAME_NUMBER = 8  # this many equal digits are not equal by chance
+_INVENTED_ANSWERS = 5  # different answers of one strip the model was guessing at
+_INVENTED_SHARE = 2 / 3
+_GUESSED = 0.5
+
+
+def _invented(texts: Sequence[TranscribedText]) -> list[TranscribedText]:
+    """Answers from a strip where the model was mostly guessing.
+
+    Shown only printed terms, a model may fill in a form it knows. Single words of
+    that form, such as a gender, then look certain; the strip as a whole does not.
+    """
+    strips: dict[tuple[float, float], list[TranscribedText]] = {}
+    for text in texts:
+        if text.asked_field is not None and text.second_look != "changed":
+            strips.setdefault((text.piece.y0, text.piece.y1), []).append(text)
+    found: list[TranscribedText] = []
+    for (top, bottom), own in strips.items():
+        sure = {(t.label, t.value): t.model_confidence for t in own}
+        known = [value for value in sure.values() if value is not None]
+        guessed = sum(value < _GUESSED for value in known)
+        if guessed >= _INVENTED_ANSWERS and guessed >= _INVENTED_SHARE * len(known):
+            found += [t for t in texts if (t.piece.y0, t.piece.y1) == (top, bottom)]
+    return found
+
+
+def _without_invented(
+    pages: Sequence[tuple[int, Sequence[TranscribedText]]],
+    observations: Sequence[FieldObservation],
+) -> tuple[list[tuple[int, Sequence[TranscribedText]]], list[FieldObservation]]:
+    """Leave such strips out, except what was also read somewhere else."""
+    kept: list[tuple[int, Sequence[TranscribedText]]] = []
+    gone: set[tuple[int, str, str]] = set()
+    invented = {index: _invented(texts) for index, texts in pages}
+    if not any(invented.values()):
+        return list(pages), list(observations)
+    ids = {id(text) for texts in invented.values() for text in texts}
+    sound = {
+        compact_text(t.value) for _, texts in pages for t in texts if id(t) not in ids
+    }
+    for index, texts in pages:
+        drop = [t for t in invented[index] if compact_text(t.value) not in sound]
+        gone |= {(index, words(t.label), compact_text(t.value)) for t in drop}
+        dropped = {id(t) for t in drop}
+        kept.append((index, [t for t in texts if id(t) not in dropped]))
+    return kept, [
+        item.model_copy(update={"doubtful_page": True})
+        if (item.page_index, words(item.pdf_label or ""), compact_text(item.text))
+        in gone
+        else item
+        for item in observations
+    ]
+
+
+def _one_word_per_choice(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """ "M" and "Male" are one answer; a text that names no choice is none."""
+    result: list[FieldObservation] = []
+    for item in observations:
+        spec = template.field(item.column_key)
+        if spec is None or spec.type is not FieldType.ENUM:
+            result.append(item)
+            continue
+        if spec.value_pattern and not re.search(
+            rf"\b(?:{spec.value_pattern})\b", item.text.upper()
+        ):
+            continue
+        known = spec.output.value_map.get(words(item.text))
+        result.append(item.model_copy(update={"text": known}) if known else item)
+    return result
+
+
+def _no_place_as_line(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """A line that holds only a big city or a state is no address line."""
+    parts = template.address_parts
+    if parts is None:
+        return list(observations)
+    places = {
+        words(item.text)
+        for item in observations
+        if normalise_place(item.text) in big_cities()
+        or known_states().canonical(item.text) is not None
+    }
+    lines = {
+        (item.page_index, item.section_id, item.column_key)
+        for item in observations
+        if item.column_key in parts.lines and words(item.text) not in places
+    }
+    return [
+        item
+        for item in observations
+        if item.column_key not in parts.lines
+        or words(item.text) not in places
+        or (item.page_index, item.section_id, item.column_key) not in lines
+    ]
+
+
+def _mapped(
     saved: SavedReadings,
     observations: Sequence[FieldObservation],
     template: TemplateConfig,
     llm_client: JsonLlmClient | None,
-    *,
-    config_hash: str,
-    by_rule: bool = False,
-    min_confidence: float = 0.9,
-) -> ExtractionResult:
-    """Rows, rule-filled columns and leftovers: shared by a run and a rebuild."""
-    read = [(page.index, page.texts) for page in saved.pages if not page.doubtful]
+) -> tuple[list[Row], list[PlannedRow], list[FieldObservation]]:
+    """The rows before the rule-filled columns, their plan, and what they rest on."""
+    read: list[tuple[int, Sequence[TranscribedText]]] = [
+        (page.index, page.texts) for page in saved.pages if not page.doubtful
+    ]
+    if template.asked:
+        read, observations = _without_invented(read, observations)
+        observations = _one_word_per_choice(observations, template)
+    if template.asked:
+        observations = _named_by_model(read, observations, template)
+    if template.asked:
+        observations = _without_other_kinds(observations, template)
+        observations = _grown_up(read, observations, template)
+        observations = [*observations, *_passbook_accounts(saved, template)]
+    observations = _plain_numbers(observations, saved, template)
+    if template.asked:
+        observations = _account_on_most_pages(observations, template)
+    if template.asked:
+        observations = settle_small_slips(read, observations, template)
     observations = name_workplaces(read, observations, template)
     observations = prepare_addresses(read, observations, template)
+    if template.asked:
+        kinds = {page.index: page.page_type for page in saved.pages}
+        observations = typed_copy_first(read, observations, template, kinds)
+        observations = _no_place_as_line(observations, template)
     observations = mark_doubts(read, observations, template)
     observations = in_english(observations, template)
     observations = best_documents_first(
@@ -265,11 +638,91 @@ def build_result(
         page_texts={p.index: [t.value for t in p.texts] for p in saved.pages},
     )
     mapped = finish_addresses(mapped, plan.rows, template, read)
+    if template.asked:
+        mapped = tidy_lines(mapped, template)
+    return mapped, plan.rows, list(observations)
+
+
+def _without_second_look(saved: SavedReadings) -> SavedReadings | None:
+    """The readings as if nothing had been read differently; None without a look."""
+    if not any(t.second_look for page in saved.pages for t in page.texts):
+        return None
+    pages = [
+        page.model_copy(
+            update={
+                "texts": [
+                    text.model_copy(update={"second_look": None})
+                    for text in page.texts
+                    if text.second_look != "changed"
+                    # A guess that the closer look could not find does not return.
+                    and not (
+                        text.second_look == "not_found"
+                        and (text.model_confidence or 0.0) < _GUESSED
+                    )
+                ]
+            }
+        )
+        for page in saved.pages
+    ]
+    return saved.model_copy(update={"pages": pages})
+
+
+def _nothing_lost(
+    rows: Sequence[Row],
+    planned: Sequence[PlannedRow],
+    before: Sequence[Row],
+    planned_before: Sequence[PlannedRow],
+    template: TemplateConfig,
+) -> list[Row]:
+    """A second look may improve a cell, never empty one: the first value returns."""
+
+    def place(row: PlannedRow) -> tuple[int | None, str | None]:
+        return row.person_index, row.address_group or MAIN_ADDRESS_GROUP
+
+    old = {place(p): row for p, row in zip(planned_before, before, strict=True)}
+    lines = template.address_parts.lines if template.address_parts else []
+    result: list[Row] = []
+    for plan, row in zip(planned, rows, strict=True):
+        now = dict(row)
+        for key, first in old.get(place(plan), {}).items():
+            if not first.value or (key in now and now[key].value):
+                continue
+            text = compact_text(first.value)
+            if key in lines and any(
+                text in compact_text(now[k].value or "") for k in lines if k in now
+            ):
+                continue  # the same words now stand in another line
+            reason = "; ".join(filter(None, [NOTE_FIRST_KEPT, first.reason]))
+            now[key] = first.model_copy(
+                update={"status": FieldStatus.NEEDS_REVIEW, "reason": reason}
+            )
+        result.append(now)
+    return result
+
+
+def build_result(
+    saved: SavedReadings,
+    observations: Sequence[FieldObservation],
+    template: TemplateConfig,
+    llm_client: JsonLlmClient | None,
+    *,
+    config_hash: str,
+    by_rule: bool = False,
+    min_confidence: float = 0.9,
+) -> ExtractionResult:
+    """Rows, rule-filled columns and leftovers: shared by a run and a rebuild."""
+    mapped, planned, observations = _mapped(saved, observations, template, llm_client)
+    first = _without_second_look(saved)
+    if template.asked and first is not None:
+        before, plan_before, _ = _mapped(
+            first, observe_saved(first, template), template, None
+        )
+        mapped = _nothing_lost(mapped, planned, before, plan_before, template)
     rows = fill_derived(
         fill_usual_values(mapped, template),
         template,
         page_count=saved.page_count,
-        planned=plan.rows,
+        planned=planned,
         pages=page_facts(saved.pages, observations),
         file_stem=saved.file_stem,
     )

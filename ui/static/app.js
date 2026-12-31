@@ -232,7 +232,7 @@ function runTable(runs, newestFirst, flip) {
       const row = el("tr", {},
         el("td", {}, el("img.thumb", { src: `/api/runs/${run.id}/page/1?w=120`, alt: "", loading: "lazy" })),
         el("td", {}, el("a.name", { href: link }, run.name)),
-        el("td", {}, el(run.method === "all" ? "span.method.all" : "span.method", {}, run.method_title ?? "DEB 73 fields")),
+        el("td", {}, el(run.method === "all" ? "span.method.all" : run.method === "deb_twice" ? "span.method.twice" : "span.method", {}, run.method_title ?? "DEB 73 fields")),
         el("td.optional", {}, String(run.pages)),
         el("td", {}, new Date(run.when * 1000).toLocaleString("en-IN",
           { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" })),
@@ -274,15 +274,11 @@ function upload(mine) {
     note.replaceChildren(el("p", {}, `Uploading ${file.name}`), bar);
     drop.hidden = ways.hidden = true;
     const request = new XMLHttpRequest(); // fetch cannot report upload progress
-    const fail = (text, known) => {
+    const fail = (text) => {
       if (mine !== visit) return;
       drop.hidden = ways.hidden = false;
       input.value = "";
-      note.replaceChildren(known
-        ? el("div.notice", { role: "alert" }, el("strong", {}, "Not run again"), el("p", {}, text),
-          el("p", {}, "To run it again, delete it from the table first."),
-          el("a.button", { href: `#/run/${known}` }, "Open the existing document"))
-        : errorBox(new Error(text)));
+      note.replaceChildren(errorBox(new Error(text)));
     };
     request.open("POST", "/api/runs");
     request.setRequestHeader("X-Torus-UI", "1");
@@ -293,7 +289,7 @@ function upload(mine) {
     request.onload = () => {
       let data = {};
       try { data = JSON.parse(request.responseText); } catch { /* reported below */ }
-      if (request.status !== 201) fail(data.error || "The upload failed.", data.run);
+      if (request.status !== 201) fail(data.error || "The upload failed.");
       else if (mine === visit) location.replace(`#/run/${data.id}`);
     };
     request.send(file);
@@ -324,11 +320,8 @@ async function openRun(mine, id) {
           if (mine === visit) allFieldsViewer(run, read);
           return;
         }
-        const [rows, deb] = await Promise.all([
-          api(`runs/${id}/fields`),
-          api(`runs/${id}/deb`).catch(() => null), // the result is useful without it
-        ]);
-        if (mine === visit) viewer(run, rows, deb);
+        const rows = await api(`runs/${id}/fields`);
+        if (mine === visit) viewer(run, rows);
         return;
       }
       const now = JSON.stringify([run.state, run.message, run.progress]);
@@ -346,7 +339,7 @@ async function openRun(mine, id) {
 }
 
 function stages(run, mine) {
-  const { step, cleaned, read, pages } = run.progress;
+  const { step, cleaned, read, pages, looked, to_look } = run.progress;
   const failed = run.state === "failed";
   // The program before the last restart sent plain names.
   const steps = run.steps ?? run.stages.map((name, index) => [index + 1, name]);
@@ -355,15 +348,17 @@ function stages(run, mine) {
   const items = steps.map(([number, name], index) => {
     const now = step === number || (inPages && (number === 4 || number === 5));
     const past = !now && number < step;
-    const count = number === 2 ? cleaned : read;
-    const counted = now && pages > 0 && (number === 2 || inPages);
+    const again = number === 5.5; // the second look has its own pages
+    const total = again ? to_look : pages;
+    const count = again ? looked : number === 2 ? cleaned : read;
+    const counted = now && total > 0 && (number === 2 || again || inPages);
     const kind = past ? "past" : now ? (failed ? "stopped" : "now") : "next";
     const text = past ? "Done" : !now ? "" : failed ? "Stopped here"
-      : counted ? `${count} of ${pages} pages` : "Running…";
+      : counted ? `${count} of ${total} pages` : "Running…";
     return el(`li.${kind}`, {}, el("span.mark", {}, past ? "✓" : String(index + 1)),
       el("span", {}, name), el("span", {}, text),
       counted && !failed && !(number === 4 && steps.some(([other]) => other === 5))
-        ? el("progress", { max: pages, value: count, "aria-label": name }) : null);
+        ? el("progress", { max: total, value: count, "aria-label": name }) : null);
   });
   const stop = failed ? null : el("button.stop", { type: "button" }, "■ Stop");
   if (stop) {
@@ -535,9 +530,8 @@ function allFieldsViewer(run, read) {
           el("td.number", {}, item.section || "–"), el("td", {}, item.label || "–"));
         if (!empty) {
           const sure = item.confidence;
-          const kind = sure === null ? "missing" : sure < 0.5 ? "failed" : sure < 0.9 ? "check" : "confirmed";
-          line.append(el("td.value", {}, item.value || "–"), el("td", {},
-            el(`span.chip.${kind}`, {}, sure === null ? "Unknown" : `${Math.floor(sure * 100)}%`)));
+          line.append(el("td.value", {}, item.value || "–"),
+            el("td", {}, sure === null ? "–" : confidence(sure)));
         }
         return line;
       }))) : el("p.empty", {}, "Nothing here."));
@@ -554,51 +548,29 @@ function allFieldsViewer(run, read) {
         el("div.tools", {}, el("h2", {}, "All fields"), count, search, kinds), table))));
 }
 
-const MARK = { same: "✓", different: "✗", missing: "!" };
-const MARK_TEXT = { same: "Same as DEB", different: "Different from DEB", missing: "In DEB, not extracted" };
-
-/** Our rows with their DEB row, then the DEB rows Torus did not make. */
-function withDeb(rows, deb) {
-  if (!deb?.found) return rows.map((row) => ({ fields: row.fields }));
-  return deb.rows.map((pair) => ({
-    onlyDeb: pair.row === null,
-    noDeb: pair.deb_row === null,
-    fields: rows[pair.row ?? 0].fields.map((field, index) => ({
-      ...field,
-      ...(pair.row === null ? { value: "", page: null, status: "missing" } : {}),
-      deb: pair.values[index] ?? "", mark: pair.marks[index] ?? "",
-    })),
-    debType: pair.values[deb.type_column],
-  }));
+/** Gemma's confidence, coloured like the rules: 90% is sure, under 50% a guess. */
+function confidence(sure) {
+  const kind = sure < 0.5 ? "failed" : sure < 0.9 ? "check" : "confirmed";
+  return el(`span.chip.${kind}`, {}, `${Math.floor(sure * 100)}%`);
 }
 
-function viewer(run, extracted, deb) {
-  const rows = withDeb(extracted, deb);
+function viewer(run, rows) {
   const { pane, show } = pdfPane(run);
   const table = el("div.scroll");
   const tabs = el("div.tools");
   let current = 0;
   let onlyFilled = false;
 
-  const debLine = (row, fields) => {
-    if (!deb) return "";
-    if (!deb.found) return el("div.deb-line", {}, "This PDF was not found in the DEB file, so there are no DEB values.");
-    if (row.noDeb) return el("div.deb-line", {}, "DEB has no row for this address.");
-    return el("div.deb-line", {}, ...Object.keys(MARK).map((mark) => el(`span.mark-${mark}`, {},
-      `${MARK[mark]} ${fields.filter((field) => field.mark === mark).length} ${MARK_TEXT[mark].replace(/^(Same|Different)/, (word) => word.toLowerCase()).replace(/^In/, "in")}`)),
-    el("span.soft", {}, `DEB account ${deb.account}, found by ${deb.matched_by.join(", ")}`));
-  };
   const draw = () => {
     const fields = rows[current]?.fields ?? [];
-    const shown = onlyFilled ? fields.filter((field) => field.value || field.deb) : fields;
+    const shown = onlyFilled ? fields.filter((field) => field.value) : fields;
     const filled = fields.filter((field) => field.value).length;
     const rowButtons = rows.length < 2 ? [] : rows.map((row, index) => {
-      const type = row.onlyDeb ? row.debType
-        : row.fields.find((field) => field.key === "address_type")?.value;
-      return el(row.onlyDeb ? "button.only-deb" : "button", {
+      const type = row.fields.find((field) => field.key === "address_type")?.value;
+      return el("button", {
         type: "button", "aria-pressed": String(index === current),
         onclick: () => { current = index; draw(); table.scrollTop = 0; },
-      }, `${row.onlyDeb ? "Only in DEB" : `Row ${index + 1}`}${type ? ` · ${type}` : ""}`);
+      }, `Row ${index + 1}${type ? ` · ${type}` : ""}`);
     });
     tabs.replaceChildren(el("h2", {}, "Extracted fields"),
       el("span.soft.grow", {}, `${filled} of ${fields.length} filled`),
@@ -606,10 +578,9 @@ function viewer(run, extracted, deb) {
         type: "checkbox", checked: onlyFilled,
         onchange: (e) => { onlyFilled = e.target.checked; draw(); },
       }), " Only filled"),
-      rowButtons.length ? el("div.rows", {}, ...rowButtons) : "",
-      debLine(rows[current], fields));
+      rowButtons.length ? el("div.rows", {}, ...rowButtons) : "");
     table.replaceChildren(el("table.fields", {},
-      el("thead", {}, el("tr", {}, ...["No.", "Field", "Extracted value", ...(deb?.found ? ["DEB value"] : []), "Page", "Status"].map((t) => el("th", {}, t)))),
+      el("thead", {}, el("tr", {}, ...["No.", "Field", "Extracted value", "Confidence", "Page", "Status"].map((t) => el("th", {}, t)))),
       el("tbody", {}, ...shown.map((field) => {
         const line = el("tr", {});
         const go = () => {
@@ -621,8 +592,7 @@ function viewer(run, extracted, deb) {
         line.append(
           el("td.number", {}, String(field.no)), el("td.field", {}, field.name),
           el("td.value", {}, field.value || "–"),
-          deb?.found ? el(field.mark ? `td.deb.${field.mark}` : "td.deb", { title: MARK_TEXT[field.mark] ?? "" },
-            field.mark ? el("b", { "aria-label": MARK_TEXT[field.mark] }, MARK[field.mark]) : "", field.deb || "–") : "",
+          el("td", { title: "How sure Gemma was" }, typeof field.confidence === "number" ? confidence(field.confidence) : "–"),
           el("td", {}, known ? el("button", { type: "button", onclick: go, title: "Show this page" }, `p ${field.page}`) : ""),
           el("td", {}, el(`span.chip.${field.status}`, {}, FIELD[field.status])));
         return line;

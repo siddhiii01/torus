@@ -24,6 +24,7 @@ from typing import Any
 
 import openpyxl
 import pymupdf
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATE_ID = "deb_v1"
@@ -37,23 +38,36 @@ class Method:
     about: str
     options: tuple[str, ...]
     result: str  # ending of the Excel it makes
-    steps: tuple[tuple[int, str], ...]  # Torus step number, words for it
+    steps: tuple[tuple[float, str], ...]  # Torus step number, words for it
 
 
 _FIRST_STEPS = ((1, "Load the PDF"), (2, "Clean the pages"), (3, "Find the page types"))
-DEB, ALL = "deb", "all"
+DEB, DEB_TWICE, ALL = "deb", "deb_twice", "all"
+SECOND_LOOK = 5.5  # Torus gives it no number of its own; it comes after step 5
+_DEB_STEPS = (
+    *_FIRST_STEPS,
+    (4, "Find the fields"),
+    (5, "Read the values"),
+    (6, "Place values in the DEB columns"),
+    (7, "Write the Excel"),
+)
 METHODS = {
     DEB: Method(
         title="DEB 73 fields",
-        about="Finds the 73 DEB fields and compares them with the DEB file.",
+        about="Finds the 73 DEB fields in the PDF.",
         options=("--ask-fields",),
         result="output.xlsx",
+        steps=_DEB_STEPS,
+    ),
+    DEB_TWICE: Method(
+        title="DEB 73 fields + second look",
+        about="The same, and short prompts, and doubtful values are read once more.",
+        options=("--ask-fields", "--second-look"),
+        result="output.xlsx",
         steps=(
-            *_FIRST_STEPS,
-            (4, "Find the fields"),
-            (5, "Read the values"),
-            (6, "Place values in the DEB columns"),
-            (7, "Write the Excel"),
+            *_DEB_STEPS[:5],
+            (SECOND_LOOK, "Second look at unsure values"),
+            *_DEB_STEPS[5:],
         ),
     ),
     ALL: Method(
@@ -86,6 +100,7 @@ OUTCOMES = {
 _STEP = re.compile(r"\bSTEP (\d)/7\b")
 _CLEANED = re.compile(r": cleaned page (\d+)/(\d+)")
 _PAGE_DONE = re.compile(r": page (\d+)/(\d+) done\b")
+_LOOKED = re.compile(r": second look: (\d+)/(\d+) page\(s\) done\b")
 _EVIDENCE_PAGE = re.compile(r"\bp(\d+) \[")
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # PyMuPDF must not be used by two threads at once.
@@ -94,14 +109,6 @@ _pdf_lock = threading.Lock()
 
 class UiError(Exception):
     """A problem to show to the person using the page."""
-
-
-class AlreadyRunError(UiError):
-    """The same file is in the table already."""
-
-    def __init__(self, message: str, run_id: str) -> None:
-        super().__init__(message)
-        self.run_id = run_id
 
 
 @dataclass
@@ -133,7 +140,8 @@ def safe_stem(file_name: str) -> str:
 
 def read_progress(log: str) -> dict[str, Any]:
     """Where a run is, from the numbered steps in its log."""
-    step, cleaned, read, total = 0, 0, 0, 0
+    step: float = 0
+    cleaned, read, total, looked, to_look = 0, 0, 0, 0, 0
     for line in log.splitlines():
         if match := _STEP.search(line):
             step = max(step, int(match[1]))
@@ -141,7 +149,17 @@ def read_progress(log: str) -> dict[str, Any]:
             cleaned, total = int(match[1]), int(match[2])
         elif match := _PAGE_DONE.search(line):
             read, total = int(match[1]), int(match[2])
-    return {"step": step, "cleaned": cleaned, "read": read, "pages": total}
+        elif match := _LOOKED.search(line):
+            step = max(step, SECOND_LOOK)
+            looked, to_look = int(match[1]), int(match[2])
+    return {
+        "step": step,
+        "cleaned": cleaned,
+        "read": read,
+        "pages": total,
+        "looked": looked,
+        "to_look": to_look,
+    }
 
 
 def read_fields(workbook: Path) -> list[dict[str, Any]]:
@@ -187,6 +205,54 @@ def read_fields(workbook: Path) -> list[dict[str, Any]]:
         return rows
     finally:
         book.close()
+
+
+@lru_cache(maxsize=1)
+def _worked_out_columns() -> frozenset[str]:
+    """Columns filled by a rule, such as the page count: no reading, no confidence."""
+    path = REPO / "config" / "templates" / f"{TEMPLATE_ID}.yaml"
+    fields = yaml.safe_load(path.read_text(encoding="utf-8"))["fields"]
+    return frozenset(f["key"] for f in fields if f.get("derived"))
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text).casefold()
+
+
+def confidence_of(value: str, key: str, texts: list[dict[str, Any]]) -> float | None:
+    """The model's confidence in a value, from the answers read on its page.
+
+    A value put together from several answers is as sure as the weakest of them.
+    """
+    wanted = _plain(value)
+    known = [
+        (_plain(text["value"]), text.get("asked_field"), text["model_confidence"])
+        for text in texts
+        if text.get("model_confidence") is not None and _plain(text["value"])
+    ]
+    exact = [(field, sure) for read, field, sure in known if read == wanted]
+    if exact:
+        return max([sure for f, sure in exact if f == key] or [s for _, s in exact])
+    own = [(read, sure) for read, field, sure in known if field == key]
+    parts = [sure for read, sure in own if read in wanted]
+    around = [sure for read, sure in own if wanted in read]
+    if parts:
+        return min(parts)
+    return max(around) if around else None
+
+
+def read_result(run: Run) -> list[dict[str, Any]]:
+    """The template columns of a run, each with the confidence of its value."""
+    rows = read_fields(run.result)
+    path = run.output("readings.json")
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    pages = {page["index"] + 1: page["texts"] for page in saved.get("pages", [])}
+    for field in (field for row in rows for field in row["fields"]):
+        value, key = field["value"], field["key"]
+        texts = pages.get(field["page"], [])
+        ruled = not value or key in _worked_out_columns()
+        field["confidence"] = None if ruled else confidence_of(value, key, texts)
+    return rows
 
 
 def read_all_fields(workbook: Path) -> dict[str, list[dict[str, Any]]]:
@@ -340,19 +406,15 @@ class RunStore:
         return data
 
     def table(self) -> list[Run]:
-        """The newest finished run of each PDF and method, and any still going."""
-        finished: set[tuple[str, str]] = set()
+        """Every uploaded run, and the newest command-line run of each PDF."""
+        seen: set[str] = set()
         hidden = self._hidden()
         lines = []
         for run in self.all():
-            uploaded = run.folder.parent == self.uploads
-            if not uploaded and run.when <= hidden.get(run.document, 0.0):
-                continue
-            key = (run.document, run.method)
-            if run.state in {"done", "failed"} and key in finished:
-                continue
-            if run.state == "done":
-                finished.add(key)
+            if run.folder.parent != self.uploads:
+                if run.document in seen or run.when <= hidden.get(run.document, 0.0):
+                    continue
+                seen.add(run.document)
             lines.append(run)
         return lines
 
@@ -405,27 +467,7 @@ class RunStore:
             raise UiError("This PDF has no pages.")
         name = safe_stem(file_name)
         digest = hashlib.sha256(content).hexdigest()
-        with self._lock:  # two uploads at once must not both pass the check
-            self._refuse_repeat(name, digest, method)
-            return self._add_new(name, digest, content, method)
-
-    def _refuse_repeat(self, name: str, digest: str, method: str) -> None:
-        lines = [run for run in self.table() if run.method == method]
-        way = METHODS[method].title
-        for run in lines:
-            if run.document == digest:
-                raise AlreadyRunError(
-                    f"This PDF is already in the table as {run.name} ({way}).",
-                    run.id,
-                )
-        for run in lines:
-            if run.name.casefold() == name.casefold():
-                raise AlreadyRunError(
-                    f"A different PDF named {run.name} is already in the table "
-                    f"({way}). "
-                    "Rename this file if it is another document.",
-                    run.id,
-                )
+        return self._add_new(name, digest, content, method)
 
     def _add_new(self, name: str, digest: str, content: bytes, method: str) -> Run:
         run_id = f"{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
@@ -442,12 +484,6 @@ class RunStore:
             run = self.get(run_id)
             if run.state != "failed":
                 raise UiError("Only a run that stopped can be started again.")
-            if any(
-                (other.document, other.method) == (run.document, run.method)
-                and other.state in {"queued", "running"}
-                for other in self._uploaded()
-            ):
-                raise UiError("This PDF is already being run.")
             self._enqueue(run, resume=True)
             return run
 
@@ -537,7 +573,7 @@ class RunStore:
     # --- deleting -----------------------------------------------------------
 
     def delete(self, run_id: str) -> None:
-        """Take a line off the table.
+        """Take a line off the table; other runs of the same PDF stay.
 
         Uploads are erased. Runs made on the command line are only hidden: their
         files belong to the person's own ``output*`` folders.
@@ -546,21 +582,9 @@ class RunStore:
             run = self.get(run_id)
             if run.state in {"queued", "running"}:
                 raise UiError("This PDF is still being run. Delete it afterwards.")
-            # A finished line stands for every older run of the same PDF.
-            older = [
-                other
-                for other in self._uploaded()
-                if run.state == "done"
-                and (other.document, other.method) == (run.document, run.method)
-                and other.when <= run.when
-                and other.state in {"done", "failed"}
-            ]
-            if run.folder.parent == self.uploads and run.state == "failed":
-                older = [run]
-            for other in older:
-                self._erase(other.folder)
-            # Command-line runs are all made for the DEB columns.
-            if run.state == "done" and run.method == DEB:
+            if run.folder.parent == self.uploads:
+                self._erase(run.folder)
+            else:  # this line stands for the older command-line runs too
                 hidden = {**self._hidden(), run.document: run.when}
                 path = self.uploads / HIDDEN_FILE
                 fresh = path.with_suffix(".tmp")
@@ -592,7 +616,7 @@ class RunStore:
         if run.method == ALL:
             data |= read_all_fields(run.result)
         else:
-            data |= {"template": TEMPLATE_ID, "rows": read_fields(run.result)}
+            data |= {"template": TEMPLATE_ID, "rows": read_result(run)}
         return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
 
     def as_zip(self, run: Run) -> bytes:

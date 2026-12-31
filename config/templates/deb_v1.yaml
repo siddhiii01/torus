@@ -30,7 +30,7 @@ main_address_words: [residence, residential, permanent, home]
 address_row_page_types: [id_card]
 address_type_codes: {main: H, office: W, employer: W}
 # Whole values that are form wording, not an answer.
-never_answers: ["Middle", "Middle class", "Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)",
+never_answers: ["Middle", "Middle class", "Yes", "No", "NA", "N.A.", "N/A", "Nil", "Same", "Application", "Co. Stamp", "Sign Match", "Others (pls. specify)", "Not known", "Main Business", "Nature of Business",
   # printed words for a role, never a name
   "Guarantees signed", "Taxes under dispute outstanding",
   "Borrower", "Borrower(s)", "Borrowers", "The Borrower", "The Borrower(s)", "Co-borrower", "Applicant", "Co-applicant", "Guarantor"]
@@ -70,9 +70,10 @@ same_person_names: [customer_name, person_name]
 repeat_on_address_rows: [customer_name, person_name, gender, constitution, customer_type]
 # Write only what is read, clearly, in the column's own section; work nothing out.
 only_written: true
+keep_doubtful_from: 0.1  # written with "please check"; below it the cell stays empty
 min_model_confidence: 0.5
 # Read, but not written until the client confirms the rule: remove a name to fill it.
-leave_empty: [business_type, business_industry_type, business_category]
+leave_empty: [business_industry_type, business_category]
 # One address is checked as a whole: its PIN must fit its state, a missing state or
 # city follows from the PIN, and the landmark is added to the last line.
 # With only_written nothing follows from another part; only the lines are laid out.
@@ -247,6 +248,7 @@ fields:
   - key: customer_name
     excel_header: "CUSTOMER_NAME"
     excel_col: 6
+    short_description: "Full name of the main applicant or borrower (person or firm). Not a relative, reference, guarantor, bank officer or agent."
     description: |-
       MEANING: The main customer of this loan account: the person or firm to whom the loan was given. It is the same on every row of the file, also on the row of a co-applicant or guarantor.
       WHERE TO LOOK: The applicant's name on the application form first; then sanction letter, promissory note and loan agreement.
@@ -279,6 +281,7 @@ fields:
   - key: person_name
     excel_header: "Name (Borrwer,Co-applicant,Gurantor)"
     excel_col: 7
+    short_description: "Full name of the applicant, co-applicant or guarantor whose details these are. Not a relative, reference, witness, bank officer or agent."
     description: |-
       MEANING: The full name of the one person (or firm) this row is about: the borrower, a co-applicant or a guarantor. On the main borrower's row it is normally the same as the customer name; on other rows it is different.
       WHERE TO LOOK: The application form, that person's own identity card, then sanction letter, promissory note, loan agreement or guarantee.
@@ -333,6 +336,7 @@ fields:
   - key: constitution
     excel_header: "Constitution ( Individual,Prop Firm, Partnership Firm, LLP,Corporate"
     excel_col: 9
+    short_description: "Legal form of the customer, written or ticked: Individual, Proprietorship, Partnership, LLP or Company. Not the employer's."
     description: |-
       MEANING: The legal form of the customer: Individual, Proprietorship Firm, Partnership Firm, LLP or Corporate (company). "Individual" is a private person.
       WHERE TO LOOK: "Constitution" on the first page of a loan application form, in the business or unit details near the borrower's name. A credit card form has no such box.
@@ -404,6 +408,7 @@ fields:
   - key: gender
     excel_header: "Gender"
     excel_col: 12
+    short_description: "Gender of the applicant, written or ticked. Not a relative's."
     description: |-
       MEANING: The gender of the person on this row.
       WHERE TO LOOK: "Gender" or "Sex" on the application form or on that person's own identity card.
@@ -428,6 +433,7 @@ fields:
   - key: address_line1
     excel_header: "Address_LINE1"
     excel_col: 13
+    short_description: "House, flat, door or plot number of an address, with the building name."
     description: |-
       MEANING: The first part of the address on this row: the door, flat, plot or house number, with the building name if there is one.
       WHERE TO LOOK: The address block this row is about: the home address on the main row, the office address on an office row, or the address on the identity card on that card's row.
@@ -454,10 +460,15 @@ fields:
       - "Office address with PIN #"
       - "Office name and address"
       - "Address"
+      - "Office Address"
+      - "Company Address"
+      - "Employer Address"
+      - "Company / Employer Address"
 
   - key: address_line2
     excel_header: "Address_LINE2"
     excel_col: 14
+    short_description: "Street, road, cross or lane of an address."
     description: |-
       MEANING: The second part of the same address: normally the street, road, cross or lane.
       WHERE TO LOOK: In the same address block as line 1 of this row: "Address 2", "Street Name", or the text that follows the door number. It may stand in a box called "Address 1" or "Address 3".
@@ -483,6 +494,7 @@ fields:
   - key: address_line3
     excel_header: "Address_LINE3"
     excel_col: 15
+    short_description: "Area, locality or village of an address, and also its landmark (Near, Opp, Behind)."
     description: |-
       MEANING: The third part of the same address: the area, locality or village, and also the landmark such as "near ..." or "opposite ...". An address can have both: then both belong here, as two separate answers.
       WHERE TO LOOK: In the same address block as lines 1 and 2: "Address 3", "Locality", "Area", "Village" and "Landmark", also in an Indian language. The landmark often stands in the same row, to the right of the area, or in a row of its own: look for it in every address, on any kind of form. A box called "Place" counts only when it belongs to this person's address, not beside a signature or date.
@@ -508,6 +520,7 @@ fields:
   - key: address_state
     excel_header: "Address_STATE"
     excel_col: 16
+    short_description: "State of an address."
     description: |-
       MEANING: The Indian state or union territory of the address on this row.
       WHERE TO LOOK: "State" in the same address block as this row's address lines.
@@ -531,6 +544,7 @@ fields:
   - key: address_city
     excel_header: "Address_City"
     excel_col: 17
+    short_description: "City, town or village of an address."
     description: |-
       MEANING: The city, town or village of the address on this row.
       WHERE TO LOOK: "City", "Town", "Place" or "District" in the same address block as this row's address lines, or the place name just before the PIN code. An address written as one text, on a card or a bill, holds it too.
@@ -542,10 +556,12 @@ fields:
     charset: letters
     validators: [place_name]
     look_in: [application_form, form_continuation, verification_report, id_card, sanction_letter, promissory_note, loan_agreement]
+    ask_not_labels: ["Merchant City"]  # where a card was used
     ask_also_on: [bank_statement]
     cardinality: per_address
     critical: false
     match: normalised
+    output: {value_map: {n delhi: New Delhi, ndelhi: New Delhi}}
     passthrough: false
     pdf_labels:
       - "City"
@@ -554,6 +570,7 @@ fields:
   - key: address_pincode
     excel_header: "Address_PINCode"
     excel_col: 18
+    short_description: "PIN code of an address, 6 digits."
     description: |-
       MEANING: The postal PIN code of the address on this row.
       WHERE TO LOOK: "PIN", "PIN Code" or "Pincode" in the same address block as this row's address lines, or the six digits at the end of an address written as one text, on a form, a card or a bill in this person's name.
@@ -618,6 +635,7 @@ fields:
   - key: mobile_no
     excel_header: "Mobile No"
     excel_col: 21
+    short_description: "Mobile number of the applicant, 10 digits. Not a reference's, agent's or bank's."
     description: |-
       MEANING: The main mobile number of the person on this row.
       WHERE TO LOOK: "Mobile", "Mobile No", "Cell No" or "Contact No" in the applicant's contact details, also in an Indian language; then verification reports and loan papers. On a mobile bill in this person's name it is the number the bill is for. It may also be handwritten on a page without any label.
@@ -649,6 +667,7 @@ fields:
   - key: mobile_no_1
     excel_header: "Mobile No 1"
     excel_col: 22
+    short_description: "Second mobile number of the applicant."
     description: |-
       MEANING: A second mobile number of the same person, different from Mobile No.
       WHERE TO LOOK: "Mobile 1", "Alternate Mobile No", or another mobile number in this person's own details.
@@ -674,6 +693,7 @@ fields:
   - key: mobile_no_2
     excel_header: "Mobile No 2"
     excel_col: 23
+    short_description: "Third mobile number of the applicant."
     description: |-
       MEANING: A third mobile number of the same person, different from Mobile No and Mobile No 1.
       WHERE TO LOOK: "Mobile 2", or a further mobile number in this person's own details.
@@ -697,6 +717,7 @@ fields:
   - key: mobile_no_3
     excel_header: "Mobile No 3"
     excel_col: 24
+    short_description: "Fourth mobile number of the applicant."
     description: |-
       MEANING: A fourth mobile number of the same person, different from all earlier mobile columns.
       WHERE TO LOOK: "Mobile 3", or a further mobile number in this person's own details.
@@ -720,6 +741,7 @@ fields:
   - key: mobile_no_4
     excel_header: "Mobile No 4"
     excel_col: 25
+    short_description: "Fifth mobile number of the applicant."
     description: |-
       MEANING: A fifth mobile number of the same person, different from all earlier mobile columns.
       WHERE TO LOOK: "Mobile 4", or a further mobile number in this person's own details.
@@ -743,6 +765,7 @@ fields:
   - key: random_contact_no
     excel_header: "Randam Contact No"
     excel_col: 26
+    short_description: "Number labelled as an alternate or additional contact of the applicant."
     description: |-
       MEANING: One more number on which this person can be reached, given as an "other", "additional" or "alternate" contact and not as their own main mobile.
       WHERE TO LOOK: "Alternate Contact No", "Other Contact No" or "Additional Contact No" in this person's details.
@@ -768,6 +791,7 @@ fields:
   - key: email_id
     excel_header: "Email Id"
     excel_col: 27
+    short_description: "E-mail address of the applicant. Not a company's or bank's."
     description: |-
       MEANING: The e-mail address of the person on this row.
       WHERE TO LOOK: Any e-mail box in the applicant's own details, such as "E-mail", "Preferred e-mail ID" or "Office e-mail address", also in a verification report.
@@ -794,6 +818,7 @@ fields:
   - key: std_code
     excel_header: "STDCode"
     excel_col: 28
+    short_description: "Area code (STD code) written before a landline number."
     description: |-
       MEANING: The area code (STD code) of the landline number on this row.
       WHERE TO LOOK: "STD Code", or the short number written before the landline, often in its own boxes, in brackets or followed by a hyphen.
@@ -815,6 +840,7 @@ fields:
   - key: landline_no
     excel_header: "LandlineNo"
     excel_col: 29
+    short_description: "Landline number of the applicant's home or office. Not a mobile, fax, bank or customer-care number."
     description: |-
       MEANING: The fixed-line telephone number that belongs to the address on this row: the home telephone on a home row, the office telephone on an office row.
       WHERE TO LOOK: "Tel. No.", "Residence phone", "Fixed line" or "Landline No" in the applicant's contact details, next to this row's address. On a telephone bill in this person's name for this address it is the number the bill is for.
@@ -826,6 +852,7 @@ fields:
     charset: digits
     validators: [indian_landline]
     area_code_into: std_code
+    area_code_from_city: true  # its small box is often not read
     area_code_city: address_city
     look_in: [application_form, form_continuation, verification_report]
     ask_also_on: [bank_statement]  # telephone bills are typed so
@@ -843,10 +870,13 @@ fields:
       - "Phone No"
       - "Telephone No"
       - "Landline No"
+      - "Tel (R)"
+      - "Tel (O)"
 
   - key: cin
     excel_header: "CIN "
     excel_col: 30
+    short_description: "Company registration number (CIN) of the customer's own company. Not the bank's."
     description: |-
       MEANING: The Corporate Identification Number that the Indian company register gives to a registered company. Only a customer that is a company has one.
       WHERE TO LOOK: "CIN" or "Corporate Identity Number" beside the borrowing company's own name.
@@ -872,6 +902,7 @@ fields:
   - key: savings_account_no
     excel_header: "Savings Account No"
     excel_col: 31
+    short_description: "Number of the applicant's savings bank account. Not a loan, card, customer or bill number."
     description: |-
       MEANING: The number of the savings bank account that belongs to the person on this row.
       WHERE TO LOOK: "Savings Account No", "SB Account No" or "Account No." in the bank details of the form, on a passbook, or in loan papers that name the savings account. It may be handwritten beside "SB" or "SB A/c" at the top of a form.
@@ -895,6 +926,8 @@ fields:
       - "Savings"
       - "Savings Account No"
       - "SB Account No"
+      - "A/c No"
+      - "Savings A/c No"
 
   - key: source_of_savings_acc_no
     excel_header: "Source of Savings acc No."
@@ -918,6 +951,7 @@ fields:
   - key: dl_no
     excel_header: "DLNo"
     excel_col: 33
+    short_description: "Driving licence number of the applicant."
     description: |-
       MEANING: The driving licence number of the person on this row.
       WHERE TO LOOK: The driving licence itself first; then "Driving Licence No" or "DL No" on the application form.
@@ -934,6 +968,9 @@ fields:
     match: normalised
     passthrough: false
     needs_digit: true
+    # On the card it often stands without a label: state, office, year, serial number.
+    value_pattern: "(?:AN|AP|AR|AS|BR|CG|CH|DD|DL|DN|GA|GJ|HP|HR|JH|JK|KA|KL|LA|LD|MH|ML|MN|MP|MZ|NL|OD|OR|PB|PY|RJ|SK|TN|TR|TS|UA|UK|UP|WB)[0-9]{2}(?:19|20)[0-9]{9}"
+    value_pattern_any_label: true
     pdf_labels:
       - "Driving Licence No:"
       - "Driving Licence Number"
@@ -963,6 +1000,7 @@ fields:
   - key: aadhaar_no
     excel_header: "AadhaarNo"
     excel_col: 35
+    short_description: "Aadhaar number of the applicant, 12 digits."
     description: |-
       MEANING: The Aadhaar number (UID) of the person on this row.
       WHERE TO LOOK: The Aadhaar card or letter first; then "Aadhaar No" or "UID No" on the application form.
@@ -1006,6 +1044,7 @@ fields:
   - key: pan
     excel_header: "PAN"
     excel_col: 37
+    short_description: "Income-tax number (PAN) of the applicant, 10 letters and digits."
     description: |-
       MEANING: The Permanent Account Number (PAN), the Indian income-tax number, of the person or firm on this row.
       WHERE TO LOOK: The PAN card first; then "PAN No." or "Permanent Account Number" on the application form.
@@ -1054,6 +1093,7 @@ fields:
   - key: passport
     excel_header: "Passport"
     excel_col: 39
+    short_description: "Passport number of the applicant."
     description: |-
       MEANING: The passport number of the person on this row.
       WHERE TO LOOK: The passport's photo page first; then "Passport No" on the application form.
@@ -1097,6 +1137,7 @@ fields:
   - key: voter_id
     excel_header: "VoterId"
     excel_col: 41
+    short_description: "Voter identity card number of the applicant."
     description: |-
       MEANING: The voter identity card number (EPIC number) of the person on this row.
       WHERE TO LOOK: The Election Commission identity card first; then "Voter ID No" or "EPIC No" on the application form.
@@ -1144,6 +1185,7 @@ fields:
   - key: ration_card
     excel_header: "Ration Card"
     excel_col: 43
+    short_description: "Ration card number of the applicant's family."
     description: |-
       MEANING: The number of the ration card (family card) that belongs to the household of the person on this row.
       WHERE TO LOOK: The ration card itself first; then "Ration Card No" or "Family Card No" on the application form.
@@ -1192,6 +1234,7 @@ fields:
   - key: dob
     excel_header: "DOB-Dateofincoprotion"
     excel_col: 45
+    short_description: "Date of birth of the applicant, or the date a firm was formed. Not any other date."
     description: |-
       MEANING: For a private person, the date of birth of the person on this row. For a firm or company, the date it was formed or registered.
       WHERE TO LOOK: "Date of Birth" or "DOB" in this person's own section of the application form, and on their own identity cards.
@@ -1202,6 +1245,7 @@ fields:
     type: date
     charset: digits
     validators: [date]
+    youngest: 18  # a later one is another date, such as a card's issue
     must_pass_checks: true
     look_in: [application_form, form_continuation, id_card, verification_report, sanction_letter, promissory_note, loan_agreement]
     ask_not_labels: ["", Date, Dated, Dt, Age]
@@ -1260,6 +1304,7 @@ fields:
   - key: sanction_date
     excel_header: "Sanction Date"
     excel_col: 48
+    short_description: "Date on which this loan was sanctioned, labelled so. Not any other date."
     description: |-
       MEANING: The date on which the bank sanctioned (approved) this loan.
       WHERE TO LOOK: "Sanction Date", "Date of Sanction" or "Sanctioned on"; best on the sanction ticket, sanction letter or sanction advice.
@@ -1370,6 +1415,7 @@ fields:
   - key: nature_of_facility_docs
     excel_header: "Nature of Facility As per Docs"
     excel_col: 53
+    short_description: "Kind of loan granted to this customer, such as term loan or cash credit. Not a printed list of loan kinds."
     description: |-
       MEANING: The kind of loan as the documents name it, for example term loan, cash credit, overdraft, credit card, or the short or full name of a loan scheme such as DRI or PMRY.
       WHERE TO LOOK: "Nature of Facility", "Type of Facility", "Facility" or "Type of Loan"; best on the sanction document, then agreement, promissory note and application form. A scheme's short name may stand alone, without a label, near the top of the page.
@@ -1515,6 +1561,7 @@ fields:
   - key: roi
     excel_header: "ROI"
     excel_col: 60
+    short_description: "Yearly interest rate filled in for this loan. Not a fee, penalty or monthly rate."
     description: |-
       MEANING: The rate of interest agreed for this loan, per year.
       WHERE TO LOOK: "Rate of Interest", "Interest % p.a." or "ROI"; best on the sanction document, then promissory note and loan agreement. It is often a number filled into a sentence, such as "interest at the rate of ... % per annum" or "subject to a minimum of ...".
@@ -1656,13 +1703,14 @@ fields:
   - key: business_type
     excel_header: "Business Type"
     excel_col: 67
+    short_description: "What the business that the customer runs or works for does, written or ticked under business, industry or activity. If Others is ticked, the words beside it. Not a company name or job title."
     description: |-
-      MEANING: What the customer's business actually does, in a few words, for example grocery shop, tailoring, dairy farming or making steel furniture.
-      WHERE TO LOOK: Any business box of the form or report: "Nature of Business", "Main Business", "Line of Business/Activity" or "Industry/Sector".
+      MEANING: What the business does that the customer runs or, for a salaried person, works for. In a few words, for example grocery shop, tailoring, dairy farming or making steel furniture.
+      WHERE TO LOOK: Any business box of the form or report: "Nature of Business", "Main Business", "Line of Business/Activity", "Type of Industry" or "Industry/Sector". Industry/Sector is often a list of boxes: the answer is the name printed beside the ticked one. If "Others" is ticked, it is the words written beside it.
       HOW TO CHOOSE: Take the answer as it is written in the box. If several boxes are filled, take the most specific one: "ready-made clothes shop" is better than "trading".
-      NOT: A bare group word such as Retail, Small, Micro or Agri (see Business category), or a printed choice such as "Others (pls. specify)". Not the firm's name, its legal form, the person's job title, or "self-employed".
-      FORMAT: The words as written.
-      IF MISSING: Choose none. For a salaried person do not use the employer's business.
+      NOT: A bare group word such as Retail, Small, Micro or Agri (see Business category), or a printed choice such as "Others (pls. specify)". Not a box without a tick, the firm's or employer's name, its legal form, the person's job title, "salaried" or "self-employed".
+      FORMAT: The words as written or printed.
+      IF MISSING: Choose none. Do not work it out from the name of a company.
     type: text
     charset: any
     validators: [short_text]
@@ -1686,6 +1734,7 @@ fields:
   - key: business_industry_type
     excel_header: "Business industry type"
     excel_col: 68
+    short_description: "Sector of the customer's business. Makes goods: Manufacturing. Buys and sells: Trading. Works for others: Service Provider. Farming: Agriculture."
     description: |-
       MEANING: The broad sector of the customer's business. Only four answers are possible: Manufacturing, Trading, Service Provider or Agriculture.
       WHERE TO LOOK: One of these four words written in a business box. Otherwise work it out from this row's Business Type.
@@ -1710,6 +1759,7 @@ fields:
   - key: business_category
     excel_header: "Business category"
     excel_col: 69
+    short_description: "Group of the customer's business, if written: Retail, Small, Micro or Agri. Otherwise Trading gives Retail, Manufacturing or Service Provider gives Small, Agriculture gives Agri."
     description: |-
       MEANING: The group in which the business is placed: Retail, Small, Micro or Agri.
       WHERE TO LOOK: One of these group words written in any business box, for example "Main Business: Retail", or in the title of the form itself, for example "Application Form for Small Business". Otherwise it can only be suggested from the Business industry type.

@@ -20,10 +20,11 @@ import pymupdf
 import pytest
 from ui.server import UiServer
 from ui.store import (
-    AlreadyRunError,
+    METHODS,
     Run,
     RunStore,
     UiError,
+    confidence_of,
     read_fields,
     read_progress,
     run_command,
@@ -119,7 +120,8 @@ def test_progress_follows_the_log_and_never_goes_back() -> None:
         "10:00:03 file 1: page 1/3 done (6s)\n"
         "10:00:04 file 1: STEP 4/7 FIND FIELDS: page 2, looking\n"
     )
-    assert read_progress(log) == {"step": 5, "cleaned": 3, "read": 1, "pages": 3}
+    now = read_progress(log)
+    assert (now["step"], now["cleaned"], now["read"], now["pages"]) == (5, 3, 1, 3)
     assert read_progress("")["step"] == 0
 
 
@@ -133,6 +135,26 @@ def test_every_column_is_listed_even_with_equal_headers(tmp_path: Path) -> None:
     ]
     assert [f["status"] for f in row["fields"]] == ["confirmed", "check", "missing"]
     assert [f["page"] for f in row["fields"]] == [None, 4, None]
+
+
+def test_confidence_of_a_value_is_that_of_its_weakest_part() -> None:
+    def text(value: str, sure: float | None, key: str | None = None) -> dict[str, Any]:
+        return {"value": value, "model_confidence": sure, "asked_field": key}
+
+    texts = [
+        text("12-03-1990", 0.7, "dob"),
+        text("12/03/1990", 0.95),
+        text("HILL ROAD", 0.9, "line"),
+        text("NEAR LAKE", 0.6, "line"),
+        text("SOMETHING ELSE", 0.1, "line"),
+        text("unscored", None, "other"),
+    ]
+    assert confidence_of("12/03/1990", "dob", texts) == 0.7
+    assert confidence_of("12/03/1990", "date", texts) == 0.95
+    assert confidence_of("HILL ROAD, NEAR LAKE", "line", texts) == 0.6
+    assert confidence_of("ROAD", "line", texts) == 0.9
+    assert confidence_of("unscored", "other", texts) is None
+    assert confidence_of("not read", "line", texts) is None
 
 
 def test_table_shows_the_newest_run_of_each_pdf(
@@ -150,26 +172,23 @@ def test_table_shows_the_newest_run_of_each_pdf(
     ]
 
 
-def test_the_same_file_is_not_run_twice(
+def test_the_same_file_can_be_run_again_as_a_line_of_its_own(
     tmp_path: Path, make_store: Callable[..., RunStore]
 ) -> None:
     _finished_run(tmp_path, "output_a", "one", 1000)
     store = make_store()
     [earlier] = store.table()
     same = (tmp_path / "input" / "one.pdf").read_bytes()
-    run = _wait(store, store.add("new.pdf", _pdf("new")).id)
-    for name, content, known in (
-        ("one.pdf", same, earlier.id),
-        ("other name.pdf", same, earlier.id),
-        ("ONE.PDF", _pdf("other content"), earlier.id),
-        ("new.pdf", _pdf("changed"), run.id),
-    ):
-        with pytest.raises(AlreadyRunError) as refused:
-            store.add(name, content)
-        assert refused.value.run_id == known
-    assert len(list(store.uploads.glob("*/run.json"))) == 1
+    first = _wait(store, store.add("one.pdf", same).id)
+    second = _wait(store, store.add("one.pdf", same).id)
+    ids = {earlier.id, first.id, second.id}
+    assert {line.id for line in store.table()} == ids
+    # Deleting a line touches no other run of the same PDF.
+    store.delete(second.id)
+    assert {line.id for line in store.table()} == ids - {second.id}
+    assert first.result.is_file() and not second.folder.exists()
     store.delete(earlier.id)
-    assert _wait(store, store.add("one.pdf", same).id).state == "done"
+    assert [line.id for line in store.table()] == [first.id]
 
 
 def test_failed_run_says_why_and_can_continue(
@@ -209,9 +228,10 @@ def test_delete_erases_uploads_but_keeps_command_line_files(
     (tmp_path / "input" / "one.pdf").write_bytes(content)
     _finished_run(tmp_path, "output_a", "two", 1500)
     store.delete(upload.id)
-    # No older run of the deleted PDF comes back, and other PDFs stay.
-    assert [line.name for line in store.table()] == ["two"]
     assert not upload.folder.exists()
+    [earlier] = [line for line in store.table() if line.name == "one"]
+    store.delete(earlier.id)
+    assert [line.name for line in store.table()] == ["two"]
     assert (tmp_path / "output_a" / "one_output.xlsx").is_file()
     assert (tmp_path / "input" / "one.pdf").is_file()
     # Running it again brings it back.
@@ -296,18 +316,17 @@ def test_a_waiting_run_can_be_stopped_and_started_again(
     assert store.get(second.id).state == "running"
 
 
-def test_a_file_that_is_running_cannot_be_added_again(
+def test_a_file_that_is_running_can_be_added_again(
     make_store: Callable[..., RunStore],
 ) -> None:
     store = make_store(BEAT)
-    run = store.add("a.pdf", _pdf("a"))
-    for content in (_pdf("a"), _pdf("different")):
-        with pytest.raises(AlreadyRunError):
-            store.add("a.pdf", content)
-    store.stop(run.id)
-    _wait(store, run.id)
-    with pytest.raises(AlreadyRunError):
-        store.add("a.pdf", _pdf("a"))
+    runs = [store.add("a.pdf", _pdf("a")) for _ in range(2)]
+    assert runs[0].folder != runs[1].folder
+    store.stop(runs[0].id)
+    assert _wait(store, runs[0].id).state == "failed"
+    assert store.get(runs[1].id).state in {"queued", "running"}
+    store.stop(runs[1].id)
+    _wait(store, runs[1].id)
 
 
 BOTH = (
@@ -316,7 +335,7 @@ BOTH = (
 )
 
 
-def test_one_pdf_can_be_run_once_with_each_method(
+def test_one_pdf_can_be_run_with_each_method(
     make_store: Callable[..., RunStore],
 ) -> None:
     store = make_store(BOTH)
@@ -325,15 +344,26 @@ def test_one_pdf_can_be_run_once_with_each_method(
     assert (deb.state, deb.result.name) == ("done", "a_output.xlsx")
     assert (every.state, every.result.name) == ("done", "a_all_fields.xlsx")
     assert {line.id for line in store.table()} == {deb.id, every.id}
-    for method, known in (("deb", deb), ("all", every)):
-        with pytest.raises(AlreadyRunError) as refused:
-            store.add("a.pdf", _pdf("a"), method)
-        assert refused.value.run_id == known.id
     # Deleting one leaves the other.
     store.delete(every.id)
     assert [line.id for line in store.table()] == [deb.id]
     with pytest.raises(UiError):
         store.add("b.pdf", _pdf("b"), "unknown")
+
+
+def test_the_second_look_is_a_method_and_a_step_of_its_own(tmp_path: Path) -> None:
+    command = run_command(tmp_path / "a.pdf", tmp_path, False, "deb_twice")
+    assert command[-2:] == ["--ask-fields", "--second-look"]
+    build_parser().parse_args(command[3:])
+    log = (
+        "file 1: STEP 5/7 READ VALUES: page 9\n"
+        "file 1: page 9/9 done (3s)\n"
+        "file 1: second look: 2/4 page(s) done\n"
+    )
+    now = read_progress(log)
+    assert (now["step"], now["looked"], now["to_look"]) == (5.5, 2, 4)
+    assert now["step"] in [number for number, _ in METHODS["deb_twice"].steps]
+    assert read_progress(log + "file 1: STEP 6/7 MAP: x\n")["step"] == 6
 
 
 def test_each_method_starts_torus_its_own_way(tmp_path: Path) -> None:
@@ -431,4 +461,4 @@ def test_upload_over_http(site: Callable[..., Any]) -> None:
     status, body = site("/api/runs", _pdf("other"), headers)
     assert (status, json.loads(body)["name"]) == (201, "my file")
     status, again = site("/api/runs", _pdf("other"), headers)
-    assert (status, json.loads(again)["run"]) == (409, json.loads(body)["id"])
+    assert status == 201 and json.loads(again)["id"] != json.loads(body)["id"]

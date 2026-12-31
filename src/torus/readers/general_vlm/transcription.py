@@ -344,6 +344,15 @@ def fields_for_text(
     ]
     if chosen or text.label == WORKED_OUT_LABEL:
         return chosen
+    label = _normalise(text.label)
+    if text.asked_field is not None and label:
+        # A label that never marks the field does not do so by its wording either.
+        fields = [
+            field
+            for field in fields
+            if field.key != text.asked_field
+            or label not in {_normalise(known) for known in field.ask_not_labels}
+        ]
     return fields_for_item(text.label, text.value, fields)
 
 
@@ -513,7 +522,8 @@ def locate_texts(
 ) -> list[FieldLocalization]:
     """Field values of one page from everything read on it (no model needed)."""
     found: list[FieldLocalization] = []
-    for text in _drop_unsplit(drop_cut_answers(carry_sections(texts)), fields):
+    whole = [_joined_number(t, fields) for t in drop_cut_answers(carry_sections(texts))]
+    for text in _drop_unsplit(whole, fields):
         item = TranscribedItem(
             text.section, text.label, text.value, asked_field=text.asked_field
         )
@@ -524,6 +534,41 @@ def locate_texts(
             )
         )
     return drop_repeats(found)
+
+
+# Numbers with one fixed pattern: joined parts that fit it are no coincidence.
+_FIXED_PATTERNS = frozenset({"driving_licence", "epic", "pan", "passport"})
+_NUMBER_START = re.compile(r"[A-Z]{1,5}[\s\-/]*\d{0,4}")
+
+
+def _joined_number(
+    text: TranscribedText, fields: Sequence[FieldSpec]
+) -> TranscribedText:
+    """A number whose first characters were returned as its label, put together.
+
+    Both parts are as read. Only when no field was named, the value alone does not
+    fit, and the two together have exactly the pattern of one field on this page.
+    """
+    if text.asked_field is not None or not _NUMBER_START.fullmatch(text.label.strip()):
+        return text
+    joined = f"{text.label.strip()} {text.value.strip()}"
+
+    def fits(field: FieldSpec, value: str) -> bool:
+        context = ValidationContext(column_key=field.key)
+        return all(r.passed for r in run_validators(field.validators, value, context))
+
+    keys = [
+        field.key
+        for field in fields
+        if _FIXED_PATTERNS & set(field.validators)
+        and fits(field, joined)
+        and not fits(field, text.value)
+    ]
+    if len(keys) != 1:
+        return text
+    return text.model_copy(
+        update={"label": "", "value": joined, "asked_field": keys[0]}
+    )
 
 
 def _drop_unsplit(

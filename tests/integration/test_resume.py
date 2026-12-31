@@ -13,7 +13,12 @@ from tests.integration.test_run_end_to_end import (  # noqa: F401
     page_png,
 )
 
-from torus.cli import _finished_readings, _page_numbers, _with_second_look
+from torus.cli import (
+    _finished_readings,
+    _page_numbers,
+    _with_ask_fields,
+    _with_second_look,
+)
 from torus.core.errors import ConfigError
 from torus.core.models import BBox, FieldLocalizationBatch, TranscribedText
 from torus.readers.general_vlm.second_look import READ, SecondAnswer
@@ -95,6 +100,57 @@ def test_a_second_look_reaches_the_workbook(
     ctx.config = _with_second_look(ctx.config)
     second = run_files([path], ctx).results[0].rows[0]["mobile_no"]
     assert asked == [1] and second.value == "9876543210"
+
+
+def test_with_asked_fields_only_unsure_answers_get_a_second_look(
+    page_png: tuple[Path, SynthPage],  # noqa: F811
+) -> None:
+    path, page = page_png
+    asked: list[int] = []
+    sure = 0.95
+    number = "9876543211"
+
+    class Readers(FakeReaders):
+        def localize_fields(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("page reading should be preferred")
+
+        def localize_page_fields(self, name, image, fields, **kwargs):  # type: ignore[no-untyped-def]
+            text = TranscribedText(
+                label="No label the template knows",
+                value=number,
+                piece=BBox(x0=0.0, y0=0.0, x1=1.0, y1=1.0),
+                asked_field="mobile_no",
+                model_confidence=sure,
+            )
+            return FieldLocalizationBatch(
+                fields=locate_texts([text], fields, page_index=0), texts=[text]
+            )
+
+        def look_again(self, image, questions, **kwargs):  # type: ignore[no-untyped-def]
+            asked.append(len(questions))
+            return [SecondAnswer(READ, "9876543210", 0.97) for _ in questions]
+
+    ctx = _vision_ctx(page, Readers(page, {"local_vlm": "general_vlm"}))
+    ctx.config = _with_second_look(_with_ask_fields(ctx.config))
+    # The small template has no format checks; a mobile number has one in deb_v1.
+    ctx.template = ctx.template.model_copy(
+        update={
+            "fields": [
+                f.model_copy(update={"validators": ["indian_mobile"]})
+                if f.key == "mobile_no"
+                else f
+                for f in ctx.template.fields
+            ]
+        }
+    )
+    first = run_files([path], ctx).results[0].rows[0]["mobile_no"]
+    assert not asked and first.value == "9876543211"
+    sure = 0.6
+    second = run_files([path], ctx).results[0].rows[0]["mobile_no"]
+    assert asked == [1] and second.value == "9876543211"  # no proof: the first stays
+    number = "987654321"  # a digit short, so only the second reading can be right
+    third = run_files([path], ctx).results[0].rows[0]["mobile_no"]
+    assert asked == [1, 1] and third.value == "9876543210"
 
 
 def test_only_the_named_pages_are_read_again(

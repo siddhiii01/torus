@@ -214,7 +214,11 @@ class _PageReading:
                 extra["token_scores"] = True
             completion = self.client.complete_structured(
                 (
-                    build_ask_messages(self.fields, close_ups=bool(close_ups))
+                    build_ask_messages(
+                        self.fields,
+                        close_ups=bool(close_ups),
+                        short=self.config.short_prompts,
+                    )
                     if asking
                     else build_transcription_messages(close_ups=bool(close_ups))
                 ),

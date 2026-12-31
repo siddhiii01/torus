@@ -122,6 +122,8 @@ class Question:
     band: BBox  # the row with its surroundings
     close: tuple[BBox, ...]  # nearer pictures of the answer area
     located: bool  # False: only the strip it came from is known
+    wanted: str = ""  # what the field holds, when the model named the field
+    simple: bool = False  # the short question, for a field the model named
 
 
 @dataclass(frozen=True)
@@ -174,12 +176,44 @@ _SYSTEM = (
 )
 
 
+_SIMPLE = (
+    "Read one answer on a scanned page. The first image is the wider view, the others "
+    "are close-ups of parts of it.\n"
+    "Find the printed label under its heading and copy what is written for it, "
+    "character by character. Do not correct, complete or guess. Write "
+    f"{UNREADABLE} for a character you cannot read.\n"
+    "found is empty if nothing is written there, and not_visible if you cannot find "
+    "it. Both are normal results. Return JSON only."
+)
+
+
+def _simple_messages(question: Question) -> list[dict[str, str]]:
+    label, heading = question.label.strip(), question.section.strip()
+    lines = [
+        f"Label: {label}" if label else "",
+        f"Heading: {heading}" if heading else "",
+        f"What it is: {question.wanted}" if question.wanted else "",
+        'Return {"found":"answer|empty|not_visible","value":"... or null"}.',
+    ]
+    return [
+        {"role": "system", "content": _SIMPLE},
+        {"role": "user", "content": "\n".join(filter(None, lines))},
+    ]
+
+
 def build_second_look_messages(question: Question) -> list[dict[str, str]]:
+    if question.simple:
+        return _simple_messages(question)
     label = question.label.strip()
     where = [f'Printed label: "{label}"' if label else "No label is printed beside it."]
     if question.section.strip():
         where.append(f'Section heading above it: "{question.section.strip()}"')
     where.append(f"Description: {question.rule}.")
+    if question.wanted:
+        where.append(
+            "More than one answer can stand at this label, such as the parts of an "
+            "address. Return only the part that this field holds:\n" + question.wanted
+        )
     where.append('Return {"found":"answer|empty|not_visible","value":"... or null"}.')
     return [
         {"role": "system", "content": _SYSTEM},

@@ -63,7 +63,8 @@ TRANSCRIPTION_METHOD = "vlm_page_transcription"
 WORKED_OUT_LABEL = "(worked out, not written)"
 
 
-SecondLook = Literal["same", "changed", "doubted", "unclear"]
+# "unclear": the closer look could not settle it; "not_found": it saw no such answer.
+SecondLook = Literal["same", "changed", "doubted", "unclear", "not_found"]
 
 
 class FieldLocalization(BaseModel):

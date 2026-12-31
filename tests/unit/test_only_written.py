@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import pytest
+
 from torus.config import load_config
+from torus.config.schemas import TemplateConfig
 from torus.core.models import BBox, FieldValue, TranscribedText
+from torus.core.types import FieldStatus
 from torus.mapping.rows import PageOwner
 from torus.service.readings import SavedPage, SavedReadings, rebuild
 
 TEMPLATE = load_config().template("deb_v1")
+# Nothing doubtful is written; the client template writes it with "please check".
+STRICT = TEMPLATE.model_copy(update={"keep_doubtful_from": None})
 PIECE = BBox(x0=0.0, y0=0.0, x1=1.0, y1=0.4)
 HOME = "Current Residence"
 # section, label, value, column the model named, how sure it was
@@ -18,7 +24,9 @@ DOOR: Text = (HOME, "Address 1", "12", "address_line1", 0.95)
 STREET: Text = (HOME, "Address 2", "SAMPLE LANE", "address_line2", 0.95)
 
 
-def _rows(*pages: tuple[str, list[Text]]) -> list[dict[str, FieldValue]]:
+def _rows(
+    *pages: tuple[str, list[Text]], template: TemplateConfig = TEMPLATE
+) -> list[dict[str, FieldValue]]:
     saved = SavedReadings(
         file_stem="scan",
         document_id="doc",
@@ -37,7 +45,7 @@ def _rows(*pages: tuple[str, list[Text]]) -> list[dict[str, FieldValue]]:
                         value=value,
                         piece=PIECE,
                         model_confidence=sure,
-                        asked_field=key,
+                        asked_field=key or None,
                     )
                     for section, label, value, key, sure in texts
                 ],
@@ -45,7 +53,7 @@ def _rows(*pages: tuple[str, list[Text]]) -> list[dict[str, FieldValue]]:
             for i, (kind, texts) in enumerate(pages)
         ],
     )
-    result = rebuild(saved, TEMPLATE, config_hash="x", by_rule=True)
+    result = rebuild(saved, template, config_hash="x", by_rule=True)
     return [dict(row) for row in result.rows]
 
 
@@ -54,7 +62,7 @@ def test_nothing_is_worked_out_from_another_value() -> None:
     phone: Text = (HOME, "Tel. No.", "23456789", "landline_no", 0.95)
     row = _rows(("application_form", [NAME, DOB, DOOR, STREET, pin, phone]))[0]
     assert row["address_pincode"].value == "700019"
-    for key in ("address_state", "address_city", "std_code", "constitution"):
+    for key in ("address_state", "address_city", "constitution"):
         assert row[key].value is None, key
     assert row["customer_type"].value is None
 
@@ -73,7 +81,8 @@ def test_a_zone_number_is_not_a_pin_code() -> None:
 
 def test_an_unsure_reading_leaves_the_cell_empty_and_stays_in_the_note() -> None:
     unsure: Text = (HOME, "Address 2", "SAMPEL LANE", "address_line2", 0.2)
-    cell = _rows(("application_form", [NAME, DOOR, unsure]))[0]["address_line2"]
+    form = ("application_form", [NAME, DOOR, unsure])
+    cell = _rows(form, template=STRICT)[0]["address_line2"]
     assert cell.value is None
     assert "SAMPEL LANE" in (cell.reason or "")
 
@@ -82,7 +91,8 @@ def test_two_numbers_for_one_answer_leave_it_empty() -> None:
     first: Text = (HOME, "Mobile", "9812345670", "mobile_no", 0.95)
     second: Text = (HOME, "Mobile", "9767854321", "mobile_no", 0.95)
     form = [NAME, DOOR, STREET, first]
-    cell = _rows(("application_form", [*form, second]))[0]["mobile_no"]
+    pages = ("application_form", [*form, second])
+    cell = _rows(pages, template=STRICT)[0]["mobile_no"]
     assert cell.value is None
     assert "9812345670" in (cell.reason or "") and "9767854321" in (cell.reason or "")
     assert _rows(("application_form", form))[0]["mobile_no"].value == "9812345670"
@@ -117,7 +127,8 @@ def test_a_row_without_a_first_line_keeps_its_type() -> None:
         ("Office", "City", "KOLKATA", "address_city", 0.95),
         ("Office", "Address 1", "9 MARKET ROAD", "address_line1", 0.1),
     ]
-    rows = _rows(("application_form", [NAME, DOOR, STREET, *office]))
+    form = ("application_form", [NAME, DOOR, STREET, *office])
+    rows = _rows(form, template=STRICT)
     assert [row["address_type"].value for row in rows] == ["H", "W"]
     assert rows[1]["address_line1"].value is None
 
@@ -193,3 +204,86 @@ def test_a_house_number_in_both_lines_is_written_once() -> None:
     ordinal: Text = (HOME, "Street Name", "39TH CROSS", "address_line2", 0.95)
     row = _rows(("application_form", [*form[:2], ordinal]))[0]
     assert row["address_line2"].value == "39TH CROSS"
+
+
+@pytest.mark.parametrize(
+    ("form", "report", "written"),
+    [
+        ("Toy selling", "Wooden toy selling", "Wooden toy selling"),
+        ("Toy selling", "Bread baking", None),
+        ("Sale of toys", "Repair of cars", None),  # "of" says nothing
+    ],
+)
+def test_two_descriptions_of_one_business_are_no_contradiction(
+    form: str, report: str, written: str | None
+) -> None:
+    label = "Nature of Business"
+    row = _rows(
+        ("application_form", [("", label, form, "business_type", 0.95)]),
+        ("verification_report", [("", label, report, "business_type", 0.95)]),
+        template=STRICT,
+    )[0]
+    assert row["business_type"].value == written
+    note = row["business_type"].reason or ""
+    assert form in note and ("ALSO ON PAGE" if written else "CONFLICT") in note
+
+
+def test_a_doubtful_value_is_written_for_a_person_to_check() -> None:
+    unsure: Text = (HOME, "Address 2", "SAMPEL LANE", "address_line2", 0.2)
+    cell = _rows(("application_form", [NAME, DOOR, unsure]))[0]["address_line2"]
+    assert cell.value == "SAMPEL LANE" and cell.status is FieldStatus.NEEDS_REVIEW
+    guess: Text = (HOME, "Address 2", "SAMPEL LANE", "address_line2", 0.05)
+    cell = _rows(("application_form", [NAME, DOOR, guess]))[0]["address_line2"]
+    assert cell.value is None
+
+
+def test_of_two_mobiles_one_is_written_and_the_other_goes_beside_it() -> None:
+    first: Text = (HOME, "Mobile", "9812345670", "mobile_no", 0.95)
+    second: Text = (HOME, "Mobile", "9767854321", "mobile_no", 0.95)
+    row = _rows(("application_form", [NAME, DOOR, STREET, first, second]))[0]
+    written = {row["mobile_no"].value, row["mobile_no_1"].value}
+    assert written == {"9812345670", "9767854321"}
+    assert row["mobile_no"].status is FieldStatus.NEEDS_REVIEW
+
+
+def test_a_card_issue_date_is_no_date_of_birth() -> None:
+    signed: Text = ("", "Date", "14/08/2010", "sanction_date", 0.95)
+    child: Text = ("", "Date of Birth", "13/08/2005", "dob", 0.95)
+    form = ("application_form", [NAME, signed])
+    assert _rows(form, ("id_card", [child]))[0]["dob"].value is None
+    assert _rows(form, ("id_card", [DOB]))[0]["dob"].value == "01/01/1974"
+
+
+@pytest.mark.parametrize("answer", ["Ten Thousand only", "(SE)"])
+def test_an_amount_in_words_or_a_bracketed_note_is_no_answer(answer: str) -> None:
+    read: Text = ("", "Nature of Business", answer, "business_type", 0.95)
+    row = _rows(("application_form", [NAME, read]))[0]
+    assert row["business_type"].value is None
+
+
+def test_the_account_number_of_a_passbook_is_used_but_not_that_of_a_bill() -> None:
+    account: Text = ("", "Account No.", "123456789012", "", 0.95)
+    form = ("application_form", [NAME])
+    for heading, written in (("Savings Pass Book", "123456789012"), ("Bill", None)):
+        title: Text = ("", "Title", heading, "", 0.95)
+        row = _rows(form, ("bank_statement", [title, account]))[0]
+        assert row["savings_account_no"].value == written
+
+
+@pytest.mark.parametrize(
+    ("label", "value", "used"),
+    [
+        ("", "RJ99 20200000001", True),
+        ("RJ99 20200000001", "RJ99 20200000001", True),  # the model repeats it
+        ("", "RJ-99-2020-0000001", True),
+        ("", "XX99 20200000001", False),  # no such state
+        ("", "RJ99 10660000001", False),  # no year
+        ("", "HO999-99999", False),
+    ],
+)
+def test_licence_number_without_a_label_is_known_by_its_shape(
+    label: str, value: str, used: bool
+) -> None:
+    row = _rows(("id_card", [("Driving Licence", label, value, None, 0.95)]))[0]
+    cell = row.get("dl_no")
+    assert (cell is not None and cell.value is not None) is used

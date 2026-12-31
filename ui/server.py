@@ -26,7 +26,6 @@ from ui.store import (  # noqa: E402
     METHODS,
     REPO,
     TEMPLATE_ID,
-    AlreadyRunError,
     Run,
     RunStore,
     UiError,
@@ -34,6 +33,7 @@ from ui.store import (  # noqa: E402
     page_sizes,
     read_all_fields,
     read_fields,
+    read_result,
 )
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -109,8 +109,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             action()
-        except AlreadyRunError as exc:
-            self._json({"error": str(exc), "run": exc.run_id}, HTTPStatus.CONFLICT)
         except UiError as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except (ConnectionError, TimeoutError):
@@ -170,8 +168,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({**self._summary(run), "steps": steps, "sizes": sizes})
             case ["api", "runs", run_id, "fields"]:
                 run = self._finished(run_id)
-                read = read_all_fields if run.method == ALL else read_fields
-                self._json(read(run.result))
+                every = run.method == ALL
+                self._json(read_all_fields(run.result) if every else read_result(run))
             case ["api", "runs", run_id, "deb"]:
                 self._json(self._deb(self._finished(run_id)))
             case ["api", "runs", run_id, "page", number] if number.isdecimal():

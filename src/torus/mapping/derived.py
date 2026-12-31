@@ -163,7 +163,8 @@ def fill_derived(
             elif spec.derived == "address_type":
                 value = _address_type(spec, updated, template, plan, planned)
             elif spec.derived == "address_source":
-                value = _source(spec, _address_home(updated, template), template, kinds)
+                home = _address_home(updated, template, kinds)
+                value = _source(spec, home, template, kinds)
             elif spec.derived == "source":
                 source = updated.get(spec.derived_from or "")
                 value = _source(spec, source, template, kinds)
@@ -294,8 +295,12 @@ def _address(row: Row, template: TemplateConfig) -> FieldValue | None:
     return None
 
 
-def _address_home(row: Row, template: TemplateConfig) -> FieldValue | None:
+def _address_home(
+    row: Row, template: TemplateConfig, kinds: dict[int, DocumentKind | None]
+) -> FieldValue | None:
     """The part of the address that lies on the page most of its parts are from.
+
+    A page of no known kind names no source, so a known document goes first.
 
     One line may be taken from another page that wrote it more clearly. A part that
     was worked out, not read, says nothing about where the address is from.
@@ -313,6 +318,9 @@ def _address_home(row: Row, template: TemplateConfig) -> FieldValue | None:
     ]
     if not cells:
         return first
+    known = [c for c in cells if kinds.get(c.evidence[0].page_index) is not None]
+    if known and kinds.get(first.evidence[0].page_index) is None:
+        cells, first = known, known[0]
     count = Counter(cell.evidence[0].page_index for cell in cells)
     most = max(count.values())
     if count[first.evidence[0].page_index] == most:
