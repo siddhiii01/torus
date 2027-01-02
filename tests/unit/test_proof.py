@@ -142,8 +142,9 @@ def test_fees_account_types_and_samples_answer_nothing() -> None:
     )
     for key in ("roi", "nature_of_facility_docs", "savings_account_no"):
         assert row[key] is None
-    for key in ("constitution", "landline_no", "mobile_no"):
+    for key in ("landline_no", "mobile_no"):
         assert row[key] is None
+    assert row["constitution"] == "Individual"  # the usual value, not the sample
 
 
 def test_papers_of_another_applicant_are_not_used() -> None:

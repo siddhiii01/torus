@@ -333,6 +333,12 @@ def is_blank_answer(value: str) -> bool:
     return _compact(value) in _EMPTY
 
 
+# "S.B. No." says savings bank; "Account No" alone is often a card or a loan.
+_SB_HEADING = re.compile(
+    r"\W*s\W?b\W*(?:a\W?/?\W?c|account)?\W*(?:no|number)?\W*$", re.I
+)
+
+
 def fields_for_text(
     text: TranscribedText | TranscribedItem, fields: Sequence[FieldSpec]
 ) -> list[FieldSpec]:
@@ -361,6 +367,12 @@ def _can_hold(field: FieldSpec, text: TranscribedText | TranscribedItem) -> bool
     if text.label == WORKED_OUT_LABEL:
         return text.value in field.may_suggest
     label = _normalise(text.label)
+    if (
+        not label
+        and field.type is FieldType.ACCOUNT
+        and _SB_HEADING.match(text.section)
+    ):
+        label = _normalise(text.section)  # the printed label was given as the heading
     value = _pin_or_text(field, text.value)
     if (
         value is None

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import cv2
+import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
 from torus.config.schemas import CropConfig, DeskewConfig, PerspectiveConfig
+from torus.preprocess import deskew
 from torus.preprocess.crop import detect_content_box
 from torus.preprocess.deskew import deskew_image, detect_skew
 from torus.preprocess.perspective import detect_perspective, warp_perspective
@@ -99,3 +103,21 @@ def test_perspective_disabled() -> None:
     result = detect_perspective(image, PerspectiveConfig(enabled=False))
     assert result.reason == "disabled"
     assert result.applied is False
+
+
+@pytest.mark.parametrize("tilt", [0.0, 1.3, -2.7, 7.5])
+def test_the_tilt_search_equals_a_plain_ink_count(tilt: float) -> None:
+    page = Image.new("L", (420, 300), 0)
+    draw = ImageDraw.Draw(page)
+    for y in range(40, 260, 20):
+        draw.line((50, y, 370, y), fill=255, width=3)
+    mask = np.where(np.asarray(page.rotate(-tilt)) > 0, 255, 0).astype(np.uint8)
+
+    best_angle, best_score = 0.0, -1.0
+    for angle in np.arange(-12.0, 12.125, 0.25):
+        matrix = cv2.getRotationMatrix2D((210.0, 150.0), float(angle), 1.0)
+        turned = cv2.warpAffine(mask, matrix, (420, 300), flags=cv2.INTER_NEAREST)
+        score = float(np.var((turned > 0).sum(axis=1).astype(np.float64)))
+        if score > best_score:
+            best_angle, best_score = float(angle), score
+    assert deskew._angle_from_projection(mask) == best_angle

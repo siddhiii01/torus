@@ -32,11 +32,9 @@ def test_later_pages_are_cleaned_while_the_first_is_in_use(
             all_clean.set()
 
     _clean_with(monkeypatch, lambda page: None)
-    ready = run._cleaned_pages(_pages(6), load_config(), progress)
-    first = next(ready)
-    # Nobody has taken page 2 yet, and still all six get clean: no limit.
-    assert all_clean.wait(timeout=20)
-    assert [first.index, *(page.index for page in ready)] == [0, 1, 2, 3, 4, 5]
+    with run._cleaning(_pages(6), load_config(), progress):
+        # Nobody has taken a page yet, and still all six get clean: no limit.
+        assert all_clean.wait(timeout=20)
     assert counts == [1, 2, 3, 4, 5, 6]
 
 
@@ -59,11 +57,11 @@ def test_a_page_is_never_handed_on_before_it_is_clean(
     config = config.model_copy(
         update={"pipeline": config.pipeline.model_copy(update={"preprocess": pre})}
     )
-    order = []
-    for page in run._cleaned_pages(_pages(3), config):
-        assert page.index in clean
-        order.append(page.index)
-    assert order == [0, 1, 2]
+    pages = _pages(3)
+    with run._cleaning(pages, config) as wait_until_clean:
+        for page in pages:
+            wait_until_clean(page)
+            assert page.index in clean
 
 
 def test_a_cleaning_error_is_raised_and_never_hangs(
@@ -74,10 +72,11 @@ def test_a_cleaning_error_is_raised_and_never_hangs(
             raise ValueError("synthetic")
 
     _clean_with(monkeypatch, work)
-    ready = run._cleaned_pages(_pages(3), load_config())
-    assert next(ready).index == 0
-    with pytest.raises(ValueError, match="synthetic"):
-        next(ready)
+    pages = _pages(3)
+    with run._cleaning(pages, load_config()) as wait_until_clean:
+        wait_until_clean(pages[0])
+        with pytest.raises(ValueError, match="synthetic"):
+            wait_until_clean(pages[1])
 
 
 def test_stopping_early_does_not_clean_the_rest(
@@ -92,7 +91,7 @@ def test_stopping_early_does_not_clean_the_rest(
             go_on.wait(timeout=0.5)
 
     _clean_with(monkeypatch, work)
-    ready = run._cleaned_pages(_pages(50), load_config())
-    next(ready)
-    ready.close()  # type: ignore[attr-defined]
+    pages = _pages(50)
+    with run._cleaning(pages, load_config()) as wait_until_clean:
+        wait_until_clean(pages[0])
     assert len(started) < 10

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image
@@ -14,6 +15,7 @@ from torus.config import (
     load_config,
 )
 from torus.config.schemas import QualityRepairConfig as QualityRepairSchema
+from torus.preprocess import quality_repair
 from torus.preprocess.quality_repair import (
     measure_contrast,
     measure_noise,
@@ -106,3 +108,35 @@ def test_quality_repair_schema_defaults_match_factory() -> None:
     assert cfg.denoise.h == 8.0
     assert cfg.contrast_norm.clip_limit == 2.0
     assert cfg.stroke_thicken.kernel_size == 2
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (5, 7), (90, 120)])
+@pytest.mark.parametrize("coloured", [False, True])
+def test_noise_removal_equals_the_coloured_path(
+    shape: tuple[int, int], coloured: bool
+) -> None:
+    """Grey pages take a shorter way; not one pixel may differ."""
+    rng = np.random.default_rng(6)
+    gray = rng.integers(0, 256, shape, dtype=np.uint8)
+    rgb = cv2.merge((gray, gray, gray))
+    if coloured:
+        rgb[0, 0] = (200, 30, 90)
+    assert quality_repair._is_grey(rgb) is not coloured
+    cfg = QualityRepairConfig()
+    part = cfg.denoise
+    expected = cv2.fastNlMeansDenoisingColored(
+        cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
+        None,
+        float(part.h),
+        float(part.h),
+        part.template_window_size,
+        part.search_window_size,
+    )
+    expected = cv2.cvtColor(expected, cv2.COLOR_BGR2RGB)
+    assert np.array_equal(quality_repair._denoise(rgb, cfg), expected)
+
+
+def test_every_grey_has_the_same_colour_part() -> None:
+    gray = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    lab = cv2.cvtColor(cv2.merge((gray, gray, gray)), cv2.COLOR_LBGR2Lab)
+    assert set(np.unique(lab[..., 1:])) == {128}

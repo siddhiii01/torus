@@ -148,12 +148,12 @@ def _estimate_skew_angle(gray: NDArray[np.uint8]) -> float:
     if ink_count < 80:
         return 0.0
 
-    # Projection profile is the primary estimator: upright text maximises
-    # row-projection variance. Rect/Hough alone false-fire on sparse forms.
-    profile_angle = _angle_from_projection(mask)
     wide = _wide_tilt(mask)
     if wide is not None:
         return wide
+    # Projection profile is the primary estimator: upright text maximises
+    # row-projection variance. Rect/Hough alone false-fire on sparse forms.
+    profile_angle = _angle_from_projection(mask)
     hough_angle = _angle_from_hough(gray, mask)
     if hough_angle is not None and abs(hough_angle - profile_angle) <= 2.5:
         return _normalize_skew_angle(0.5 * (profile_angle + hough_angle))
@@ -228,7 +228,10 @@ def _angle_from_projection(
             borderMode=cv2.BORDER_CONSTANT,
             borderValue=0,
         )
-        row_proj = (rotated > 0).sum(axis=1).astype(np.float64)
+        # A nearest-neighbour turn keeps every pixel 0 or 255, so each row sum
+        # divided by 255 is that row's ink count; cv2.reduce is 4x faster.
+        row_sum = cv2.reduce(rotated, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S)
+        row_proj = (row_sum.ravel() // 255).astype(np.float64)
         score = float(np.var(row_proj))
         if score > best_score:
             best_score = score

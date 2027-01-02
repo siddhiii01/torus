@@ -41,14 +41,14 @@ class StepMetrics(BaseModel):
     name: str = Field(min_length=1)
     applied: bool
     elapsed_ms: float = Field(ge=0.0)
-    contrast_before: float = Field(ge=0.0)
-    contrast_after: float = Field(ge=0.0)
-    ink_density_before: float = Field(ge=0.0, le=1.0)
-    ink_density_after: float = Field(ge=0.0, le=1.0)
-    noise_before: float = Field(ge=0.0)
-    noise_after: float = Field(ge=0.0)
-    stroke_width_before: float = Field(ge=0.0)
-    stroke_width_after: float = Field(ge=0.0)
+    contrast_before: float | None = Field(default=None, ge=0.0)
+    contrast_after: float | None = Field(default=None, ge=0.0)
+    ink_density_before: float | None = Field(default=None, ge=0.0, le=1.0)
+    ink_density_after: float | None = Field(default=None, ge=0.0, le=1.0)
+    noise_before: float | None = Field(default=None, ge=0.0)
+    noise_after: float | None = Field(default=None, ge=0.0)
+    stroke_width_before: float | None = Field(default=None, ge=0.0)
+    stroke_width_after: float | None = Field(default=None, ge=0.0)
 
 
 class QualityRepairResult(BaseModel):
@@ -98,7 +98,7 @@ def repair_image(
         )
         steps.append(step)
     else:
-        steps.append(_skipped_step(_STEP_DENOISE, current))
+        steps.append(_skipped_step(_STEP_DENOISE))
 
     if cfg.contrast_norm.enabled and _is_faded(
         current, cfg.contrast_norm.only_if_ink_lighter_than
@@ -110,7 +110,7 @@ def repair_image(
         )
         steps.append(step)
     else:
-        steps.append(_skipped_step(_STEP_CONTRAST, current))
+        steps.append(_skipped_step(_STEP_CONTRAST))
 
     if cfg.stroke_thicken.enabled and _is_thin(
         current, cfg.stroke_thicken.only_if_stroke_below
@@ -122,7 +122,7 @@ def repair_image(
         )
         steps.append(step)
     else:
-        steps.append(_skipped_step(_STEP_THICKEN, current))
+        steps.append(_skipped_step(_STEP_THICKEN))
 
     any_applied = any(s.applied for s in steps)
     out = Image.fromarray(current, mode="RGB")
@@ -218,59 +218,60 @@ def _run_step(
     current: NDArray[np.uint8],
     transform: Callable[[NDArray[np.uint8]], NDArray[np.uint8]],
 ) -> tuple[NDArray[np.uint8], StepMetrics]:
-    gray_before = _to_gray_arr(current)
-    before = _snapshot_metrics(gray_before)
+    # The whole page was measured before and after every step, but nothing used the
+    # numbers, and it took several seconds a page. Uncomment to measure again.
+    # before = _snapshot_metrics(_to_gray_arr(current))
     started = time.perf_counter()
     after_arr = transform(current)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
-    gray_after = _to_gray_arr(after_arr)
-    after = _snapshot_metrics(gray_after)
+    # after = _snapshot_metrics(_to_gray_arr(after_arr))
     return after_arr, StepMetrics(
         name=name,
         applied=True,
         elapsed_ms=elapsed_ms,
-        contrast_before=before["contrast"],
-        contrast_after=after["contrast"],
-        ink_density_before=before["ink_density"],
-        ink_density_after=after["ink_density"],
-        noise_before=before["noise"],
-        noise_after=after["noise"],
-        stroke_width_before=before["stroke_width"],
-        stroke_width_after=after["stroke_width"],
+        # **{f"{key}_before": value for key, value in before.items()},
+        # **{f"{key}_after": value for key, value in after.items()},
     )
 
 
-def _skipped_step(name: str, current: NDArray[np.uint8]) -> StepMetrics:
-    gray = _to_gray_arr(current)
-    snap = _snapshot_metrics(gray)
-    return StepMetrics(
-        name=name,
-        applied=False,
-        elapsed_ms=0.0,
-        contrast_before=snap["contrast"],
-        contrast_after=snap["contrast"],
-        ink_density_before=snap["ink_density"],
-        ink_density_after=snap["ink_density"],
-        noise_before=snap["noise"],
-        noise_after=snap["noise"],
-        stroke_width_before=snap["stroke_width"],
-        stroke_width_after=snap["stroke_width"],
-    )
+def _skipped_step(name: str) -> StepMetrics:
+    return StepMetrics(name=name, applied=False, elapsed_ms=0.0)
 
 
-def _snapshot_metrics(gray: NDArray[np.uint8]) -> dict[str, float]:
-    return {
-        "contrast": measure_contrast(gray),
-        "ink_density": measure_ink_density(gray),
-        "noise": measure_noise(gray),
-        "stroke_width": measure_stroke_width(gray),
-    }
+# def _snapshot_metrics(gray: NDArray[np.uint8]) -> dict[str, float]:
+#     return {
+#         "contrast": measure_contrast(gray),
+#         "ink_density": measure_ink_density(gray),
+#         "noise": measure_noise(gray),
+#         "stroke_width": measure_stroke_width(gray),
+#     }
+
+
+def _is_grey(rgb: NDArray[np.uint8]) -> bool:
+    """True when red, green and blue are equal in every pixel."""
+    red, green, blue = cv2.split(rgb)
+    return np.array_equal(red, green) and np.array_equal(green, blue)
 
 
 def _denoise(rgb: NDArray[np.uint8], cfg: QualityRepairConfig) -> NDArray[np.uint8]:
     denoise = cfg.denoise
     # OpenCV expects contiguous uint8 BGR for the coloured NL-means path.
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    if _is_grey(rgb):
+        # The same steps as the coloured path, without its colour part: that is one
+        # constant for every grey, so the result is identical and 2-3x faster.
+        lab = cv2.cvtColor(bgr, cv2.COLOR_LBGR2Lab)
+        lightness, a_ch, b_ch = cv2.split(lab)
+        lightness = cv2.fastNlMeansDenoising(
+            lightness,
+            None,
+            float(denoise.h),
+            int(denoise.template_window_size),
+            int(denoise.search_window_size),
+        )
+        merged = cv2.merge((lightness, a_ch, b_ch))
+        bgr = cv2.cvtColor(merged, cv2.COLOR_Lab2LBGR)
+        return cast(NDArray[np.uint8], cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
     cleaned = cv2.fastNlMeansDenoisingColored(
         bgr,
         None,

@@ -125,9 +125,11 @@ def test_the_role_printed_beside_the_customers_name_is_used() -> None:
     letter: Text = ("", "From (Borrower)", "SYNTHA MODEL", "customer_name", 0.9)
     row = _rows(("application_form", _home()), ("loan_agreement", [letter]))[0]
     assert row["customer_type"].value == "Borrower"
+    assert "THE USUAL VALUE" not in (row["customer_type"].reason or "")
     other: Text = ("", "Guarantor of the borrower", "SYNTHA MODEL", "person_name", 0.9)
     row = _rows(("application_form", _home()), ("loan_agreement", [other]))[0]
-    assert row["customer_type"].value is None
+    # Not read from this label: only the usual value of the main customer.
+    assert "THE USUAL VALUE" in (row["customer_type"].reason or "")
 
 
 def test_a_landmark_is_said_once_and_without_its_label() -> None:

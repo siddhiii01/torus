@@ -62,9 +62,12 @@ def test_nothing_is_worked_out_from_another_value() -> None:
     phone: Text = (HOME, "Tel. No.", "23456789", "landline_no", 0.95)
     row = _rows(("application_form", [NAME, DOB, DOOR, STREET, pin, phone]))[0]
     assert row["address_pincode"].value == "700019"
-    for key in ("address_state", "address_city", "constitution"):
+    for key in ("address_state", "address_city"):
         assert row[key].value is None, key
-    assert row["customer_type"].value is None
+    # The two columns that DEB fills with one word for every person.
+    for key in ("constitution", "customer_type"):
+        assert row[key].status is FieldStatus.NEEDS_REVIEW, key
+        assert "THE USUAL VALUE" in (row[key].reason or ""), key
 
 
 def test_a_zone_number_is_not_a_pin_code() -> None:

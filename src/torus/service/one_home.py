@@ -20,6 +20,8 @@ from torus.mapping.answers import edit_distance
 from torus.mapping.llm_mapper import is_secondary
 from torus.mapping.rows import FieldObservation
 from torus.readers.general_vlm.transcription import compact_text
+from torus.service.chosen import choose
+from torus.service.home_places import places_of_text, sort_places
 from torus.validate.lookup import known_states
 
 Pages = Sequence[tuple[int, Sequence[TranscribedText]]]
@@ -60,7 +62,7 @@ def one_home(
     parts = template.address_parts
     if parts is None or not rows or parts.lines[0] not in rows[0]:
         return list(rows)
-    home = _Home(pages, dict(rows[0]), observations, template, parts, kinds)
+    home = Home(pages, dict(rows[0]), observations, template, parts, kinds)
     home.on_most_papers(every)
     home.label_copy()
     home.clear_copy()
@@ -72,7 +74,19 @@ def one_home(
     home.town_as_line()
     home.printed_spelling()
     home.pin_of_copy()
-    return [home.row, *rows[1:]]
+    sort_places(home)
+    choose(home)
+    others = []
+    for row in rows[1:]:
+        other = Home(pages, dict(row), observations, template, parts, kinds)
+        places_of_text(other)
+        others.append(other.row)
+    for key in template.same_person_names:
+        before = rows[0][key].value if key in rows[0] else None
+        for row in others:
+            if before and key in row and row[key].value == before:
+                row[key] = home.row[key]
+    return [home.row, *others]
 
 
 def _alike(left: str, right: str) -> float:
@@ -92,7 +106,7 @@ def _door(text: str) -> tuple[str, str] | None:
     return re.sub(r"[^\w/]", "", hit[1]).lower(), text[hit.end() :]
 
 
-class _Home:
+class Home:
     def __init__(
         self,
         pages: Pages,
@@ -104,6 +118,7 @@ class _Home:
     ) -> None:
         self.pages, self.row, self.template = pages, row, template
         self.parts, self.kinds = parts, kinds
+        self.observations = observations
         self.street = {w.casefold() for w in parts.street_words} | {"nagar"}
         keys = {*parts.lines, parts.city, parts.pin, parts.state}
         self.own = [
@@ -114,6 +129,26 @@ class _Home:
             and (spec := template.field(item.column_key)) is not None
             and not is_secondary(item, template, spec)
         ]
+
+    def clear(self, key: str) -> None:
+        self.put(key, "", self.row[key])
+
+    def door(self, key: str) -> str | None:
+        cut = _door(self.value(key))
+        return cut[0] if cut else None
+
+    def is_mark(self, key: str) -> bool:
+        """Its words stood at a printed "Landmark" or begin with "near"."""
+        first = self.value(key).lower().split(" ")[0].strip(".")
+        return first in {w.split()[0] for w in self.parts.landmark_words}
+
+    @staticmethod
+    def alike(left: str, right: str) -> float:
+        return _alike(left, right)
+
+    @staticmethod
+    def same(left: str, right: str) -> bool:
+        return _same_words(left, right)
 
     def value(self, key: str) -> str:
         return str(self.row[key].value or "") if key in self.row else ""
@@ -414,11 +449,11 @@ class _Home:
             papers = {index for index, _, d, _ in self.whole() if door and d == door[0]}
             if len(papers) < 2:
                 return
-        self._put_item(
+        self.put_item(
             one, found[0], re.sub(r"^\W*d\W*no\W*", "", found[0].text, flags=re.I)
         )
 
-    def _put_item(self, key: str, item: FieldObservation, value: str) -> None:
+    def put_item(self, key: str, item: FieldObservation, value: str) -> None:
         self.put(
             key,
             value,
@@ -526,7 +561,7 @@ class _Home:
         ]
         self.put(key, hit[1], cell)
         if len(others) == 1:
-            self._put_item(last, others[0], others[0].text)
+            self.put_item(last, others[0], others[0].text)
         else:
             self.put(last, "", cell)
 

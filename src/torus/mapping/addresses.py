@@ -1265,13 +1265,18 @@ def fill_usual_values(
         updated = dict(row)
         for spec in template.scored_fields():
             rule = spec.if_empty
-            if rule is None or template.only_written or updated[spec.key].value:
+            if rule is None or updated[spec.key].value:
+                continue
+            if template.only_written and not rule.with_only_written:
                 continue
             sources = [updated[k] for k in rule.when_any if updated[k].value]
-            if sources:
+            special = rule.not_for and any(
+                re.search(rule.not_for, s.value or "", re.IGNORECASE) for s in sources
+            )
+            if sources and not special:
                 _fill(updated, spec.key, rule.value, sources[0], NOTE_USUAL)
         result.append(updated)
     return result
 
 
-NOTE_USUAL = "NOT READ: THE USUAL VALUE FOR A PERSON"
+NOTE_USUAL = "NOT READ: THE USUAL VALUE FOR A PERSON, PLEASE CHECK"

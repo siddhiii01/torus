@@ -365,7 +365,7 @@ def test_the_area_behind_the_street_goes_to_the_last_line(
 def test_a_column_with_fixed_choices_takes_only_one_of_them() -> None:
     unit: Text = ("", "Name of the unit", "SAMPLE GARMENTS", "constitution")
     row = _rows(("application_form", [NAME, unit, *HOME]), asked=True)[0]
-    assert row["constitution"].value is None
+    assert "THE USUAL VALUE" in (row["constitution"].reason or "")  # not the label
     kind: Text = ("", "Constitution", "Partnership", "constitution")
     row = _rows(("application_form", [NAME, kind, *HOME]), asked=True)[0]
     assert row["constitution"].value == "Partnership Firm"

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import io
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import cast
 
@@ -147,7 +147,9 @@ def _orientation_text_score(
             [binary, "stdin", "stdout", "--psm", "6"],
             input=encoded.getvalue(),
             capture_output=True,
-            timeout=8.0,
+            # timeout=8.0: too short when several pages are cleaned at the same time;
+            # a turned page then stayed turned.
+            timeout=60.0,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -168,8 +170,8 @@ def _orientation_text_score(
 def classic_orientation(image: Image.Image) -> tuple[OrientationDegrees, float]:
     """Classic detector: closed projection structure + vertical ink mass."""
     scores = {
-        degrees: _classic_score_for_candidate(image, degrees)
-        for degrees in _ORIENTATIONS
+        degrees: _classic_score(gray, mask)
+        for degrees, gray, mask in _upright_views(image)
     }
     best = max(_ORIENTATIONS, key=lambda d: scores[d])
     return best, float(scores[best])
@@ -178,8 +180,8 @@ def classic_orientation(image: Image.Image) -> tuple[OrientationDegrees, float]:
 def classifier_orientation(image: Image.Image) -> tuple[OrientationDegrees, float]:
     """Small feature classifier over the four cardinal orientations."""
     scores = {
-        degrees: _classifier_score_for_candidate(image, degrees)
-        for degrees in _ORIENTATIONS
+        degrees: _classifier_score(gray, mask)
+        for degrees, gray, mask in _upright_views(image)
     }
     best = max(_ORIENTATIONS, key=lambda d: scores[d])
     return best, float(scores[best])
@@ -262,20 +264,32 @@ def _ink_mask(gray: NDArray[np.uint8]) -> NDArray[np.uint8]:
     return cast(NDArray[np.uint8], mask)
 
 
-def _candidate_gray(
-    image: Image.Image, degrees: OrientationDegrees
-) -> NDArray[np.uint8]:
-    """Gray image as if ``degrees`` CW were undone (putative upright)."""
-    return _to_gray(upright_image(image, degrees))
+def _upright_views(
+    image: Image.Image,
+) -> Iterator[tuple[OrientationDegrees, NDArray[np.uint8], NDArray[np.uint8]]]:
+    """Grey image and ink mask as if each clockwise turn were undone.
+
+    A quarter turn only moves pixels: the grey values, and so the Otsu
+    threshold, are the same in every view.
+    """
+    gray = _to_gray(image)
+    mask = _ink_mask(gray)
+    for degrees in _ORIENTATIONS:
+        # np.rot90 turns counter-clockwise, as Image.rotate in upright_image does.
+        turns = degrees // 90
+        yield (
+            degrees,
+            np.ascontiguousarray(np.rot90(gray, turns)),
+            np.ascontiguousarray(np.rot90(mask, turns)),
+        )
 
 
 def _projection_score(mask: NDArray[np.uint8]) -> float:
     """Higher when ink forms strong horizontal bands (text lines)."""
     if mask.size == 0 or int(np.count_nonzero(mask)) < 20:
         return 0.0
-    ink = (mask > 0).astype(np.float64)
-    row_proj = ink.sum(axis=1)
-    col_proj = ink.sum(axis=0)
+    row_proj = np.count_nonzero(mask, axis=1).astype(np.float64)
+    col_proj = np.count_nonzero(mask, axis=0).astype(np.float64)
     row_var = float(np.var(row_proj))
     col_var = float(np.var(col_proj))
     if row_var + col_var <= 1e-9:
@@ -292,11 +306,12 @@ def _global_vertical_mass_score(mask: NDArray[np.uint8]) -> float:
     """
     if mask.size == 0:
         return 0.0
-    ink = mask > 0
-    if int(ink.sum()) < 30:
+    rows = np.count_nonzero(mask, axis=1)
+    total = int(rows.sum())
+    if total < 30:
         return 0.0
-    ys, _xs = np.where(ink)
-    relative = float(ys.mean()) / float(max(mask.shape[0] - 1, 1))
+    row_sum = int(np.arange(rows.size, dtype=np.int64) @ rows.astype(np.int64))
+    relative = float(np.float64(row_sum) / total) / float(max(mask.shape[0] - 1, 1))
     return 0.5 - relative
 
 
@@ -337,11 +352,8 @@ def _line_asymmetry_score(mask: NDArray[np.uint8]) -> float:
     return float(np.mean(scores))
 
 
-def _classic_score_for_candidate(
-    image: Image.Image, degrees: OrientationDegrees
-) -> float:
-    gray = _candidate_gray(image, degrees)
-    mask = _ink_mask(gray)
+def _classic_score(gray: NDArray[np.uint8], mask: NDArray[np.uint8]) -> float:
+    del gray  # only the other detector needs it
     # Close horizontally to emphasise text lines.
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 2))
     closed = cast(NDArray[np.uint8], cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel))
@@ -364,32 +376,29 @@ def _gradient_hv_ratio(gray: NDArray[np.uint8]) -> float:
     return energy_x / (energy_y + 1e-6)
 
 
+def _mean_run_length(rows: NDArray[np.bool_]) -> float:
+    """Mean length of ink runs of 2+ pixels along each row, all rows at once."""
+    height, width = rows.shape
+    padded = np.zeros((height, width + 2), dtype=np.int8)
+    padded[:, 1:-1] = rows
+    diff = np.diff(padded, axis=1)
+    starts = np.flatnonzero(diff == 1)
+    ends = np.flatnonzero(diff == -1)
+    lengths = ends - starts
+    lengths = lengths[lengths >= 2]
+    if lengths.size == 0:
+        return 0.0
+    return float(np.mean(lengths))
+
+
 def _run_length_score(mask: NDArray[np.uint8]) -> float:
     """Mean horizontal ink run length over vertical — higher for upright lines."""
     ink = mask > 0
     if int(ink.sum()) < 20:
         return 0.0
 
-    def _mean_run(axis: int) -> float:
-        lengths: list[int] = []
-        rows = ink if axis == 1 else ink.T
-        for row in rows:
-            if not row.any():
-                continue
-            padded = np.concatenate(([False], row, [False]))
-            diff = np.diff(padded.astype(np.int8))
-            starts = np.where(diff == 1)[0]
-            ends = np.where(diff == -1)[0]
-            for start, end in zip(starts, ends, strict=True):
-                length = int(end - start)
-                if length >= 2:
-                    lengths.append(length)
-        if not lengths:
-            return 0.0
-        return float(np.mean(lengths))
-
-    horiz = _mean_run(1)
-    vert = _mean_run(0)
+    horiz = _mean_run_length(ink)
+    vert = _mean_run_length(ink.T)
     return horiz / (vert + 1e-6)
 
 
@@ -397,24 +406,19 @@ def _top_bottom_ink_ratio(mask: NDArray[np.uint8]) -> float:
     """Ink in the top third minus ink in the bottom third (normalised)."""
     if mask.size == 0:
         return 0.0
-    ink = (mask > 0).astype(np.float64)
-    h = ink.shape[0]
+    h = mask.shape[0]
     if h < 9:
         return 0.0
     third = max(h // 3, 1)
-    top = float(ink[:third, :].sum())
-    bottom = float(ink[-third:, :].sum())
+    top = float(np.count_nonzero(mask[:third, :]))
+    bottom = float(np.count_nonzero(mask[-third:, :]))
     total = top + bottom
     if total <= 0.0:
         return 0.0
     return (top - bottom) / total
 
 
-def _classifier_score_for_candidate(
-    image: Image.Image, degrees: OrientationDegrees
-) -> float:
-    gray = _candidate_gray(image, degrees)
-    mask = _ink_mask(gray)
+def _classifier_score(gray: NDArray[np.uint8], mask: NDArray[np.uint8]) -> float:
     if int(np.count_nonzero(mask)) < 20:
         return 0.0
     hv = _gradient_hv_ratio(gray)

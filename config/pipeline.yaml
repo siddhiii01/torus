@@ -2,6 +2,12 @@
 # (Phase 6) fits them on the evaluation set.
 dpi: 300
 
+# Cleaned pages of one file that are sent to Gemma at the same time. The images, the
+# prompts and the page order stay the same. 1 = one page after the other, as before.
+# pages_at_once: 1
+# pages_at_once: 3
+pages_at_once: 0  # no limit: every page is sent as soon as it is clean
+
 # Ingest: render dpi above; embedded-text usability (P2.1).
 ingest:
   max_pages: null  # null = every page; set max_pages in local.yaml to limit
@@ -12,7 +18,8 @@ ingest:
 
 # Page clean-up (Phase 2).
 preprocess:
-  workers: 2  # pages cleaned at the same time; the images stay identical
+  # workers: 2
+  workers: 3  # pages cleaned at the same time; the images stay identical
   orientation:
     enabled: true
   deskew:
@@ -59,6 +66,10 @@ preprocess:
   blank_detect:
     enabled: true
     max_ink_density: 0.004
+    # Look for empty pages before cleaning, so no time is lost on them. Low, so that
+    # faint writing counts as a mark. null = clean every page first, as before.
+    # before_cleaning_contrast: null
+    before_cleaning_contrast: 12
     min_text_components: 3
     min_component_area: 12
     max_component_area_ratio: 0.02

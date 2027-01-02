@@ -203,8 +203,8 @@ def test_only_the_named_pages_are_read_again(
     saved: list[SavedReadings] = []
     ctx.on_readings = saved.append
     run_files([path], ctx)
-    # Pages are cleaned side by side, so they may finish in any order.
-    assert calls == asked == sorted(cleaned) == [0, 1, 2]
+    # Pages are cleaned and read side by side, so they may finish in any order.
+    assert sorted(calls) == asked == sorted(cleaned) == [0, 1, 2]
 
     readings_path = tmp_path / "three_readings.json"
     saved[0].save(readings_path)

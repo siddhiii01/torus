@@ -344,7 +344,7 @@ fields:
       HOW TO CHOOSE: Take the word written or ticked for this customer.
       NOT: "Company Type" on a credit card form: that is the employer's. Not the kind of business (see Business Type) or the person's role in the loan (see Customer Type). Not the word in a printed clause such as "change in constitution".
       FORMAT: One of the five answers.
-      IF MISSING: Choose none. For a customer with a gender or a date of birth the engine then writes Individual, for a person to check.
+      IF MISSING: Choose none. For a customer with a name that is not a firm the engine then writes Individual, for a person to check.
     type: enum
     charset: any
     validators: [short_text]
@@ -356,7 +356,12 @@ fields:
     match: normalised
     passthrough: false
     value_pattern: "INDIVIDUAL|PROPRIETORSHIP|PARTNERSHIP|LLP|LIMITED LIABILITY PARTNERSHIP|PRIVATE LIMITED|PUBLIC LIMITED|CORPORATE"
-    if_empty: {value: Individual, when_any: [gender, dob]}
+    # DEB has Individual for every person and another word only for a firm.
+    if_empty:
+      value: Individual
+      when_any: [customer_name, person_name]
+      with_only_written: true
+      not_for: '\b(pvt|private|ltd|limited|llp|enterprises?|traders?|trading|industr(y|ies)|stores?|agenc(y|ies)|associates|company|textiles?|works|shg|self help|m/s)\b'
     output:
       value_map:
         individual: Individual
@@ -387,7 +392,7 @@ fields:
     critical: false
     match: normalised
     passthrough: false
-    if_empty: {value: Borrower, when_any: [customer_name, person_name]}
+    if_empty: {value: Borrower, when_any: [customer_name, person_name], with_only_written: true}
 
   - key: tcmbr_code
     excel_header: "TCMBR CODE"
@@ -1145,7 +1150,7 @@ fields:
   - key: voter_id
     excel_header: "VoterId"
     excel_col: 41
-    short_description: "Voter identity card number of the applicant."
+    short_description: "Voter identity card number of the applicant: 3 letters and 7 digits, on older cards letters and digits with slashes. On the card it stands alone, without a label."
     description: |-
       MEANING: The voter identity card number (EPIC number) of the person on this row.
       WHERE TO LOOK: The Election Commission identity card first; then "Voter ID No" or "EPIC No" on the application form.
@@ -1193,7 +1198,7 @@ fields:
   - key: ration_card
     excel_header: "Ration Card"
     excel_col: 43
-    short_description: "Ration card number of the applicant's family."
+    short_description: "Ration card number of the applicant's family. Keep its slashes and letters: a stroke between groups of digits is a slash, not a 1."
     description: |-
       MEANING: The number of the ration card (family card) that belongs to the household of the person on this row.
       WHERE TO LOOK: The ration card itself first; then "Ration Card No" or "Family Card No" on the application form.
@@ -1585,6 +1590,7 @@ fields:
     type: text
     charset: any
     validators: [interest_rate]
+    ask_not_labels: [Repayable in, Terms of Repayment, Repayment Period]
     must_pass_checks: true
     min_model_confidence: 0.5
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]

@@ -42,7 +42,7 @@ class Method:
 
 
 _FIRST_STEPS = ((1, "Load the PDF"), (2, "Clean the pages"), (3, "Find the page types"))
-DEB, DEB_TWICE, ALL = "deb", "deb_twice", "all"
+DEB, DEB_ONCE, DEB_TWICE, ALL = "deb", "deb_once", "deb_twice", "all"
 SECOND_LOOK = 5.5  # Torus gives it no number of its own; it comes after step 5
 _DEB_STEPS = (
     *_FIRST_STEPS,
@@ -56,6 +56,13 @@ METHODS = {
         title="DEB 73 fields",
         about="Finds the 73 DEB fields in the PDF.",
         options=("--ask-fields",),
+        result="output.xlsx",
+        steps=_DEB_STEPS,
+    ),
+    DEB_ONCE: Method(
+        title="DEB 73 fields, no second look",
+        about="Short prompts. Each page is read once, so it is faster.",
+        options=("--ask-fields", "--short-prompts"),
         result="output.xlsx",
         steps=_DEB_STEPS,
     ),

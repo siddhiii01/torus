@@ -201,6 +201,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--short-prompts",
+        action="store_true",
+        help=(
+            "with --ask-fields: the short prompts of --second-look, "
+            "without reading doubtful values again"
+        ),
+    )
+    run.add_argument(
         "--second-look",
         action="store_true",
         help=(
@@ -750,18 +758,19 @@ def _unfinished(readings_path: Path, partial_path: Path) -> SavedReadings | None
     return None
 
 
-def _with_second_look(config: TorusConfig) -> TorusConfig:
+def _with_second_look(config: TorusConfig, *, again: bool = True) -> TorusConfig:
     """The same settings with the second reading of doubtful answers switched on.
 
     With --ask-fields the short prompts are used as well. Pages read with the long
     ones must not be reused then, so the settings get their own hash.
+    ``again=False`` keeps the short prompts and leaves the second reading out.
     """
     from torus.config import compute_config_hash
 
     layout = config.pipeline.layout
     asking = layout.vision_localization.mode == "ask"
     vision = layout.vision_localization.model_copy(
-        update={"second_look": True, "short_prompts": asking}
+        update={"second_look": again, "short_prompts": asking}
     )
     layout = layout.model_copy(update={"vision_localization": vision})
     pipeline = config.pipeline.model_copy(update={"layout": layout})
@@ -865,6 +874,8 @@ def _run_pipeline(
             config = _with_ask_fields(config)
         if args.second_look:
             config = _with_second_look(config)
+        elif args.short_prompts and args.ask_fields:
+            config = _with_second_look(config, again=False)
         if all_fields and not _copies_pages(config):
             print(
                 "torus run: --all-fields needs vision_localization switched on in "

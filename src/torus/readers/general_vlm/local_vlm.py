@@ -567,7 +567,11 @@ class LocalVlmReader:
             if progress is not None:
                 progress(f"page {page_index + 1}: {message}")
 
-        page = _cleaned(scanned, cleanup, lambda message: None)
+        # Character-box removal is off here: it takes about 3 seconds a page and the
+        # second look is not used now. To use it again, uncomment the next line and
+        # remove the one after it.
+        # page = _cleaned(scanned, cleanup, lambda message: None)
+        page = _cleaned(scanned, _without_boxes(cleanup), lambda message: None)
 
         def one(job: tuple[int, Question]) -> SecondAnswer:
             number, question = job
@@ -710,6 +714,14 @@ class LocalVlmReader:
             # box placement do not need it. TORUS_OLLAMA_THINK=true restores it.
             think=_optional_env_bool("TORUS_OLLAMA_THINK", default=False),
         )
+
+
+def _without_boxes(cleanup: PreprocessConfig | None) -> PreprocessConfig | None:
+    """The same clean-up with the character-box removal left out."""
+    if cleanup is None:
+        return None
+    off = cleanup.comb_lines.model_copy(update={"enabled": False})
+    return cleanup.model_copy(update={"comb_lines": off})
 
 
 def _cleaned(

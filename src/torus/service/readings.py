@@ -59,6 +59,7 @@ from torus.service.agreed import (
     work_without_year,
 )
 from torus.service.belongs import belonging, without_second_card
+from torus.service.chosen import without_money
 from torus.service.confirm import confirm_cells
 from torus.service.consistency import mark_doubts, name_workplaces
 from torus.service.misfits import (
@@ -70,6 +71,7 @@ from torus.service.misfits import (
     without_repeated_rows,
 )
 from torus.service.one_home import one_home
+from torus.service.person_facts import fill_gender
 from torus.service.proof import one_number_once, proven
 from torus.service.same_file import (
     settle_small_slips,
@@ -660,6 +662,7 @@ def _mapped(
         observations = _grown_up(read, observations, template)
         observations = [*observations, *_passbook_accounts(saved, template)]
         observations = without_own_number(saved.file_stem, observations, template)
+        observations = without_money(saved.file_stem, observations, template)
         observations = without_misfits(read, observations, template, saved.file_stem)
         observations = without_second_card(read, observations, template)
         observations = only_the_customers(read, observations, template, saved.file_stem)
@@ -702,9 +705,10 @@ def _mapped(
     mapped = finish_addresses(mapped, plan.rows, template, read)
     if template.asked:
         mapped = one_date_format(tidy_lines(mapped, template), template)
+        mapped, rows = without_repeated_rows(mapped, plan.rows, template)
         mapped = one_home(read, mapped, observations, template, kinds, every)
         mapped = one_number_once(work_without_year(mapped, template), template)
-        mapped, planned = without_repeated_rows(mapped, plan.rows, template)
+        mapped, planned = without_repeated_rows(mapped, rows, template)
         return mapped, planned, list(observations)
     return mapped, plan.rows, list(observations)
 
@@ -784,6 +788,9 @@ def build_result(
             first, observe_saved(first, template), template, None
         )
         mapped = _nothing_lost(mapped, planned, before, plan_before, template)
+    if template.asked:
+        texts = [(page.index, page.texts) for page in saved.pages]
+        mapped = fill_gender(mapped, texts, template)
     rows = fill_derived(
         fill_usual_values(mapped, template),
         template,

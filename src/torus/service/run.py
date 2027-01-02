@@ -17,14 +17,14 @@ import os
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Any, Protocol, runtime_checkable
 
 from torus.classify.apply import classify_page
@@ -474,6 +474,18 @@ class RunReport:
     funnel: StageFunnel = dataclass_field(default_factory=StageFunnel)
 
 
+@dataclass
+class _PageWork:
+    """What one page gave, until it is taken over in page order."""
+
+    observations: list[FieldObservation] = dataclass_field(default_factory=list)
+    reasons: dict[tuple[str, str], str] = dataclass_field(default_factory=dict)
+    saved: dict[int, SavedPage] = dataclass_field(default_factory=dict)
+    also_types: list[str] = dataclass_field(default_factory=list)
+    error: str | None = None
+    seconds: float = 0.0
+
+
 def collect_inputs(source: Path) -> list[Path]:
     """One file, or every supported file directly inside a folder (sorted)."""
     if source.is_file():
@@ -521,16 +533,19 @@ def _page_cleaner(config: TorusConfig) -> Callable[[Page], None]:
     return clean
 
 
-def _cleaned_pages(
+@contextmanager
+def _cleaning(
     pages: Sequence[Page],
     config: TorusConfig,
     progress: Callable[[int], None] | None = None,
-) -> Iterator[Page]:
-    """Each page in order, as soon as it is clean; the others go on meanwhile.
+    is_empty: Callable[[Page], bool] | None = None,
+) -> Iterator[Callable[[Page], None]]:
+    """Clean the pages side by side; gives a function that waits for one page.
 
     The queue has no limit: every page image is in memory from the start. Each
     page is cleaned on its own, so the order of work changes nothing. ``progress``
-    gets the number of cleaned pages, from the cleaning threads.
+    gets the number of cleaned pages, from the cleaning threads. A page that
+    ``is_empty`` accepts is left as it is.
     """
     clean = _page_cleaner(config)
     lock = Lock()
@@ -538,7 +553,8 @@ def _cleaned_pages(
 
     def work(page: Page) -> None:
         nonlocal done
-        clean(page)
+        if is_empty is None or not is_empty(page):
+            clean(page)
         with lock:
             done += 1
             if progress is not None:
@@ -546,10 +562,9 @@ def _cleaned_pages(
 
     pool = ThreadPoolExecutor(max_workers=config.pipeline.preprocess.workers)
     try:
-        queue = [(page, pool.submit(work, page)) for page in pages]
-        for page, cleaned in queue:
-            cleaned.result()  # a page that cannot be cleaned stops the file
-            yield page
+        jobs = {page.index: pool.submit(work, page) for page in pages}
+        # A page that cannot be cleaned raises here and stops the file.
+        yield lambda page: jobs[page.index].result()
     finally:
         # A stopped run must not clean the rest of the file first.
         pool.shutdown(wait=True, cancel_futures=True)
@@ -640,8 +655,9 @@ def run_rectangles_only(path: Path, config: TorusConfig) -> tuple[Path, Path]:
     debug_dir = _debug_folder(data_root)
     pdf_out = debug_dir / f"{ing.document.id[:12]}-rectangles.pdf"
     log_out = debug_dir / f"{ing.document.id[:12]}-rectangles.jsonl"
-    for _ in _cleaned_pages(ing.document.pages, config):
-        pass
+    with _cleaning(ing.document.pages, config) as wait_until_clean:
+        for page in ing.document.pages:
+            wait_until_clean(page)
 
     from PIL import ImageDraw
 
@@ -2286,6 +2302,7 @@ def process_file(
             progress(message)
 
     debug_path: Path | None = None
+    debug_lock = Lock()  # several pages can report at the same time
     data_root = (
         "" if suppress_debug_log else os.environ.get("TORUS_DATA_DIR", "").strip()
     )
@@ -2350,12 +2367,10 @@ def process_file(
             "field_localization",
         }
         if debug_path is not None and stage in safe_stages:
-            with debug_path.open("a", encoding="utf-8") as report:
-                record = json.dumps(
-                    {"stage": stage, "details": details},
-                    ensure_ascii=False,
-                    default=str,
-                )
+            record = json.dumps(
+                {"stage": stage, "details": details}, ensure_ascii=False, default=str
+            )
+            with debug_lock, debug_path.open("a", encoding="utf-8") as report:
                 report.write(record + "\n")
 
     say(f"{path.name}: STEP 1/7 LOAD: reading the file")
@@ -2426,6 +2441,30 @@ def process_file(
             cfg.page_types, cfg.pipeline.classify, page_text_lookup=texts
         )
 
+    found_empty: set[int] = set()
+
+    def is_empty(page: Page) -> bool:
+        """An empty page, known before cleaning: the marks and the classifier agree.
+
+        Any doubt means False: the page is then cleaned and asked about as usual.
+        """
+        pre = cfg.pipeline.preprocess
+        early = pre.blank_detect.before_cleaning_contrast
+        if early is None or ocr_only or classifier is None or not page.has_image:
+            return False
+        faint = pre.blank_detect.model_copy(update={"second_opinion_contrast": early})
+        # The usual check as well: it decides again when the page is read.
+        if not all(looks_empty(page.image, c) for c in (faint, pre.blank_detect)):
+            return False
+        prediction = classify_page(classifier, page)
+        if prediction.page_type != cfg.page_types.multi_person.blank_page_type:
+            page.page_type = None
+            return False
+        apply_page_quality(page, pre.page_quality)
+        found_empty.add(page.index)
+        say(f"{path.name}: page {page.index + 1}: empty page; cleaning skipped")
+        return True
+
     def prepare(page: Page) -> list[str]:
         """Report a cleaned page and ask its type; also a second type when unsure."""
         say(
@@ -2442,7 +2481,7 @@ def process_file(
                 "quality_score": page.quality_score,
             },
         )
-        if classifier is None:
+        if classifier is None or page.index in found_empty:
             return []
         prediction = classify_page(classifier, page)
         checkpoint(
@@ -2507,73 +2546,150 @@ def process_file(
             if done_before
             else f"{path.name}: cannot continue: the file or the settings changed"
         )
-    # While the model reads one page, the next ones are being cleaned.
-    with closing(_cleaned_pages(to_read, cfg, cleaned)) as ready:
-        for n, page in enumerate(document.pages, start=1):
-            also_types: list[str] = []
-            if page.index not in untouched:
-                # Waits only when this page is not clean yet.
-                also_types = prepare(next(ready))
-            page_started = time.perf_counter()
-            if page.index in done_before:
-                saved_page = done_before[page.index]
-                page.page_type = saved_page.page_type
-                saved_pages[page.index] = saved_page
-                observations.extend(observe_saved(readings([saved_page]), ctx.template))
-                say(f"{path.name}: page {n}/{total}: already read, not sent again")
-                continue
-            if ctx.images is not None:
-                ctx.images.page(page.index, page.page_type, page.image)
-            try:
-                observations.extend(
-                    _observe_page(
-                        page,
-                        ctx,
-                        document.id,
-                        reasons,
-                        funnel=funnel,
-                        file_ordinal=file_ordinal,
-                        progress=lambda message: say(f"{path.name}: {message}"),
-                        diagnostic=checkpoint if debug_path is not None else None,
-                        ocr_only=ocr_only,
-                        saved_pages=saved_pages,
-                        also_types=also_types,
-                    )
-                )
-            except Exception as exc:  # noqa: BLE001
-                # One bad page must not lose the values of all the others.
-                failed_pages.append(n)
-                saved_pages[page.index] = SavedPage(
+    # 0 = no limit: every page has its own place, so none waits for another.
+    at_once = cfg.pipeline.pages_at_once or max(1, len(document.pages))
+    if ocr_only or debug_content:
+        at_once = 1
+
+    def read_page(page: Page, also_types: Sequence[str]) -> _PageWork:
+        """Everything read on one page, kept apart from the other pages."""
+        work = _PageWork()
+        if ctx.images is not None:
+            ctx.images.page(page.index, page.page_type, page.image)
+        try:
+            work.observations = _observe_page(
+                page,
+                ctx,
+                document.id,
+                work.reasons,
+                funnel=funnel,
+                file_ordinal=file_ordinal,
+                progress=lambda message: say(f"{path.name}: {message}"),
+                diagnostic=checkpoint if debug_path is not None else None,
+                ocr_only=ocr_only,
+                saved_pages=work.saved,
+                also_types=also_types,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # One bad page must not lose the values of all the others.
+            work.error = type(exc).__name__
+            work.saved = {
+                page.index: SavedPage(
                     index=page.index, page_type=page.page_type, unread=True
                 )
-                log.warning(
-                    "run_page_failed", stage="run", error_type=type(exc).__name__
-                )
-                say(
-                    f"{path.name}: page {n}/{total} FAILED ({type(exc).__name__}); "
-                    "continuing with the next page"
-                )
-                continue
-            checkpoint(
-                "layout_read_vote_page",
-                {
-                    "page": page.index,
-                    "observations": [
-                        o.model_dump(mode="json")
-                        for o in observations
-                        if o.page_index == page.index
-                    ],
-                },
-            )
-            if ctx.on_progress is not None and page.index in saved_pages:
-                ctx.on_progress(readings(list(saved_pages.values())))
-            if page.index in saved_pages and saved_pages[page.index].texts:
-                for line in page_summary(saved_pages[page.index], ctx.template):
-                    say(f"{path.name}: page {n}: {line}")
+            }
+            log.warning("run_page_failed", stage="run", error_type=work.error)
+        return work
+
+    def do_page(page: Page) -> _PageWork:
+        started_page = time.perf_counter()
+        also_types = prepare(page)
+        work = read_page(page, also_types)
+        work.also_types = also_types
+        work.seconds = time.perf_counter() - started_page
+        return work
+
+    works: dict[int, _PageWork] = {}
+
+    def finish(n: int, page: Page, work: _PageWork) -> None:
+        """Take over one page's results. Called in page order, never in parallel."""
+        works[page.index] = work
+        saved_pages.update(work.saved)
+        if work.error is not None:
             say(
-                f"{path.name}: page {n}/{total} done "
-                f"({time.perf_counter() - page_started:.0f}s)"
+                f"{path.name}: page {n}/{total} FAILED ({work.error}); "
+                "continuing with the next page"
             )
+            return
+        checkpoint(
+            "layout_read_vote_page",
+            {
+                "page": page.index,
+                "observations": [
+                    o.model_dump(mode="json")
+                    for o in work.observations
+                    if o.page_index == page.index
+                ],
+            },
+        )
+        if ctx.on_progress is not None and page.index in saved_pages:
+            ctx.on_progress(readings(list(saved_pages.values())))
+        if page.index in saved_pages and saved_pages[page.index].texts:
+            for line in page_summary(saved_pages[page.index], ctx.template):
+                say(f"{path.name}: page {n}: {line}")
+        say(f"{path.name}: page {n}/{total} done ({work.seconds:.0f}s)")
+
+    def already_read(page: Page) -> _PageWork:
+        saved_page = done_before[page.index]
+        page.page_type = saved_page.page_type
+        return _PageWork(
+            observations=list(observe_saved(readings([saved_page]), ctx.template)),
+            saved={page.index: saved_page},
+        )
+
+    # Every page waits only for its own cleaning and is then sent at once, unless
+    # ``pages_at_once`` are already being read. The results are taken over in page
+    # order, so timing cannot change the output.
+    # pages_at_once: 1 in config/pipeline.yaml reads page after page, as before.
+    stopped = Event()
+    pool = ThreadPoolExecutor(max_workers=at_once)
+    try:
+        with _cleaning(to_read, cfg, cleaned, is_empty) as wait_until_clean:
+
+            def clean_then_read(page: Page) -> _PageWork:
+                if page.index not in untouched:
+                    wait_until_clean(page)
+                if stopped.is_set():
+                    raise CancelledError
+                return do_page(page)
+
+            try:
+                jobs = {
+                    page.index: pool.submit(clean_then_read, page)
+                    for page in document.pages
+                    if page.index not in done_before
+                }
+                for n, page in enumerate(document.pages, start=1):
+                    if page.index in jobs:
+                        finish(n, page, jobs[page.index].result())
+                        continue
+                    if page.index not in untouched:
+                        wait_until_clean(page)
+                        prepare(page)
+                    works[page.index] = already_read(page)
+                    saved_pages.update(works[page.index].saved)
+                    say(f"{path.name}: page {n}/{total}: already read, not sent again")
+            finally:
+                stopped.set()  # a stopped run sends no further page
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+    def incomplete(index: int) -> bool:
+        return works[index].error is not None or (
+            index in works[index].saved and works[index].saved[index].unread
+        )
+
+    # Several pages at once can be too much for the server. Such a page is read
+    # once more, alone. When nothing could be read the server is down: no retry.
+    if at_once > 1 and not all(incomplete(index) for index in works):
+        for page in document.pages:
+            if page.index in done_before or not incomplete(page.index):
+                continue
+            say(f"{path.name}: page {page.index + 1}: not read whole; reading it alone")
+            retried = read_page(page, works[page.index].also_types)
+            first = works[page.index]
+            works[page.index] = retried
+            if incomplete(page.index):
+                works[page.index] = first
+                continue
+            saved_pages.update(retried.saved)
+            if ctx.on_progress is not None:
+                ctx.on_progress(readings(list(saved_pages.values())))
+    for page in document.pages:
+        observations.extend(works[page.index].observations)
+        reasons.update(works[page.index].reasons)
+        if works[page.index].error is not None:
+            failed_pages.append(page.index + 1)
 
     checkpoint("classify", [owner.model_dump(mode="json") for owner in find_owners()])
     if failed_pages:

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
 from PIL import Image, ImageDraw
 
 from torus.core.types import OrientationDegrees
+from torus.preprocess import orientation
 from torus.preprocess.orientation import (
     OrientationResult,
     _candidates_for_reading,
@@ -152,3 +155,40 @@ def test_forced_disagreement_exposes_both_candidates() -> None:
     )
     assert result.agreed is False
     assert result.candidates_for_reading == (90, 270)
+
+
+def _runs_row_by_row(rows: np.ndarray) -> float:
+    """The earlier, slow way to measure the mean ink run."""
+    lengths: list[int] = []
+    for row in rows:
+        edges = np.diff(np.concatenate(([False], row, [False])).astype(np.int8))
+        starts, ends = np.where(edges == 1)[0], np.where(edges == -1)[0]
+        lengths += [int(e - s) for s, e in zip(starts, ends, strict=True) if e - s >= 2]
+    return float(np.mean(lengths)) if lengths else 0.0
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (1, 40), (40, 1), (37, 53), (200, 150)])
+@pytest.mark.parametrize("share", [0.0, 0.1, 0.5, 0.97, 1.0])
+def test_ink_runs_equal_a_row_by_row_count(
+    shape: tuple[int, int], share: float
+) -> None:
+    ink = np.random.default_rng(3).random(shape) < share
+    assert orientation._mean_run_length(ink) == _runs_row_by_row(ink)
+
+
+@pytest.mark.parametrize("share", [0.01, 0.3, 1.0])
+def test_ink_height_equals_the_mean_row(share: float) -> None:
+    ink = np.random.default_rng(4).random((301, 200)) < share
+    rows, _ = np.where(ink)
+    expected = 0.5 - float(rows.mean()) / 300.0
+    mask = ink.astype(np.uint8) * 255
+    assert orientation._global_vertical_mass_score(mask) == expected
+
+
+def test_turned_views_equal_the_turned_page() -> None:
+    pixels = np.random.default_rng(5).integers(0, 256, (61, 47, 3), dtype=np.uint8)
+    page = Image.fromarray(pixels)
+    for degrees, gray, mask in orientation._upright_views(page):
+        turned = orientation._to_gray(orientation.upright_image(page, degrees))
+        assert np.array_equal(gray, turned)
+        assert np.array_equal(mask, orientation._ink_mask(turned))

@@ -56,7 +56,6 @@ def test_denoise_reduces_noise_on_fax_page() -> None:
     step = _step_by_name(result, "denoise")
     assert step.applied is True  # type: ignore[attr-defined]
     assert after < before
-    assert step.noise_after < step.noise_before  # type: ignore[attr-defined]
 
 
 def test_contrast_norm_improves_faded_page() -> None:
@@ -73,7 +72,6 @@ def test_contrast_norm_improves_faded_page() -> None:
     step = _step_by_name(result, "contrast_norm")
     assert step.applied is True  # type: ignore[attr-defined]
     assert after > before
-    assert step.contrast_after > step.contrast_before  # type: ignore[attr-defined]
 
 
 def test_stroke_thicken_increases_stroke_width() -> None:
@@ -96,7 +94,6 @@ def test_stroke_thicken_increases_stroke_width() -> None:
     step = _step_by_name(result, "stroke_thicken")
     assert step.applied is True  # type: ignore[attr-defined]
     assert after > before
-    assert step.stroke_width_after > step.stroke_width_before  # type: ignore[attr-defined]
 
 
 def test_full_repair_pipeline_on_fax_is_measured() -> None:
@@ -120,7 +117,13 @@ def test_full_repair_pipeline_on_faded_is_measured() -> None:
     assert result.image_changed is True
     contrast_step = _step_by_name(result, "contrast_norm")
     # Later steps may move global contrast; the CLAHE step itself must help.
-    assert contrast_step.contrast_after > contrast_step.contrast_before  # type: ignore[attr-defined]
+    assert contrast_step.applied is True  # type: ignore[attr-defined]
+    only_contrast = QualityRepairConfig(
+        denoise=DenoiseConfig(enabled=False),
+        stroke_thicken=StrokeThickenConfig(enabled=False),
+    )
+    clearer, _ = repair_image(faded, only_contrast)
+    assert measure_contrast(_gray(clearer)) > measure_contrast(_gray(faded))
     denoise_step = _step_by_name(result, "denoise")
     assert denoise_step.applied is True  # type: ignore[attr-defined]
     thicken_step = _step_by_name(result, "stroke_thicken")

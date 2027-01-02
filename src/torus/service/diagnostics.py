@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import wraps
+from threading import RLock
+from typing import Concatenate
 
 from torus.logging import get_logger
 
@@ -22,6 +26,19 @@ _FIELD_STAGES = (
 )
 
 
+def _one_at_a_time[**P, R](
+    method: Callable[Concatenate[StageFunnel, P], R],
+) -> Callable[Concatenate[StageFunnel, P], R]:
+    """Several pages can report at the same time; no count may get lost."""
+
+    @wraps(method)
+    def locked(self: StageFunnel, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
 @dataclass
 class StageFunnel:
     """Accumulate stage survival counts without retaining document content."""
@@ -33,7 +50,9 @@ class StageFunnel:
     _crop_outcomes: Counter[str] = field(default_factory=Counter)
     _validator_outcomes: Counter[str] = field(default_factory=Counter)
     _rejection_counts: Counter[str] = field(default_factory=Counter)
+    _lock: RLock = field(default_factory=RLock, repr=False, compare=False)
 
+    @_one_at_a_time
     def page(
         self,
         *,
@@ -61,6 +80,7 @@ class StageFunnel:
         if ocr_completed and ocr_word_count == 0:
             self._zero_ocr_page_types[normalized_type] += 1
 
+    @_one_at_a_time
     def field_stage(
         self,
         *,
@@ -88,6 +108,7 @@ class StageFunnel:
             agreeing_reader_count=agreeing_reader_count,
         )
 
+    @_one_at_a_time
     def crop_read(
         self,
         *,
@@ -105,6 +126,7 @@ class StageFunnel:
             duration_ms=round(duration_ms, 1),
         )
 
+    @_one_at_a_time
     def rejected_boxes(self, *, page_index: int, reason_code: str, count: int) -> None:
         self._rejection_counts[reason_code] += count
         log.info(
@@ -114,6 +136,7 @@ class StageFunnel:
             count=count,
         )
 
+    @_one_at_a_time
     def validator(
         self,
         *,
@@ -133,6 +156,7 @@ class StageFunnel:
             failed=failed,
         )
 
+    @_one_at_a_time
     def final_field(
         self,
         *,

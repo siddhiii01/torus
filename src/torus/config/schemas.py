@@ -474,6 +474,16 @@ class BlankDetectConfig(BaseModel):
         le=255,
         description="Grey levels darker than the paper before a mark is ink.",
     )
+    before_cleaning_contrast: int | None = Field(
+        default=None,
+        ge=1,
+        le=255,
+        description=(
+            "A page with no text-like marks this many grey levels darker than the "
+            "paper is shown to the classifier before cleaning. When that says blank "
+            "too, the page is not cleaned. null = every page is cleaned first."
+        ),
+    )
     second_opinion_max_text_marks: int = Field(
         default=2,
         ge=0,
@@ -1335,6 +1345,14 @@ class PipelineConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     dpi: int = Field(ge=72, le=1200)
+    pages_at_once: int = Field(
+        default=1,
+        ge=0,
+        description=(
+            "Cleaned pages of one file read by the model at the same time. "
+            "0 = no limit: a page is sent as soon as it is clean."
+        ),
+    )
     ingest: IngestConfig = Field(default_factory=IngestConfig)
     preprocess: PreprocessConfig = Field(default_factory=PreprocessConfig)
     classify: ClassifyConfig = Field(default_factory=ClassifyConfig)
@@ -2158,6 +2176,13 @@ class IfEmpty(BaseModel):
     value: str = Field(min_length=1)
     when_any: list[str] = Field(
         min_length=1, description="Only on a row where one of these columns is filled."
+    )
+    with_only_written: bool = Field(
+        default=False, description="Also fill it while only_written is on."
+    )
+    not_for: str = Field(
+        default="",
+        description="Regex: no usual value when a when_any column matches it.",
     )
 
 
