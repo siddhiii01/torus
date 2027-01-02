@@ -13,6 +13,11 @@ description: >
 
 # Sections about someone or somewhere other than the applicant.
 one_person: true
+# Noted on a form, these name the kind of loan better than a printed line does.
+known_facilities: [DRI, DRI loan, Term loan, Cash credit, Overdraft, Demand loan, Education loan, Housing loan, Personal loan, Jewel loan, KCC, PMRY loan, SJSRY loan, SGSY loan]
+# The borrower stays on the first row; these people get a row of their own after it.
+# Empty ({}) leaves them out again.
+other_roles: {guarantor: Guarantor, co-applicant: Coapplicant}
 secondary_sections: [add-on, spouse, parent, office, employer, nominee, guarantor, reference, family member, witness]
 # "Mr." beside a ticked F: one of the two was misread.
 title_check:
@@ -381,7 +386,7 @@ fields:
     excel_col: 10
     description: |-
       MEANING: The role of this row's person in the loan: Borrower (took the loan), Co-applicant (took it together with the borrower), Partner or Promoter (owner in the borrowing firm), Guarantor or Co-guarantor (promised to pay if the borrower does not).
-      HOW IT IS FILLED: By rule. The engine writes rows for the main applicant only, and that person is the Borrower. It is not read from a page.
+      HOW IT IS FILLED: By rule. The main applicant is the Borrower. A person named under a printed heading of a guarantor or co-applicant gets a row of their own with that role.
       NOT: The person's job title, such as manager or director.
       IF MISSING: Empty when no customer name was found.
     type: enum

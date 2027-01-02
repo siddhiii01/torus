@@ -62,6 +62,7 @@ from torus.service.belongs import belonging, without_second_card
 from torus.service.chosen import without_money
 from torus.service.confirm import confirm_cells
 from torus.service.consistency import mark_doubts, name_workplaces
+from torus.service.guarantor_rows import add_guarantor_rows
 from torus.service.misfits import (
     one_date_format,
     page_dates,
@@ -71,6 +72,7 @@ from torus.service.misfits import (
     without_repeated_rows,
 )
 from torus.service.one_home import one_home
+from torus.service.other_papers import from_other_papers, without_others_ration_card
 from torus.service.person_facts import fill_gender
 from torus.service.proof import one_number_once, proven
 from torus.service.same_file import (
@@ -79,6 +81,7 @@ from torus.service.same_file import (
     typed_copy_first,
     without_own_number,
 )
+from torus.service.surer_readings import surer_readings
 from torus.service.whose import only_the_customers
 from torus.validate.format import date_parts, parse_date
 from torus.validate.lookup import big_cities, known_states, normalise_place
@@ -790,7 +793,12 @@ def build_result(
         mapped = _nothing_lost(mapped, planned, before, plan_before, template)
     if template.asked:
         texts = [(page.index, page.texts) for page in saved.pages]
+        mapped = from_other_papers(mapped, saved.pages, template)
         mapped = fill_gender(mapped, texts, template)
+        papers = [(p.index, p.texts) for p in saved.pages if not p.doubtful]
+        mapped = surer_readings(mapped, papers, template)
+        mapped, planned = add_guarantor_rows(mapped, planned, papers, template)
+        mapped = without_others_ration_card(mapped, saved.pages, template)
     rows = fill_derived(
         fill_usual_values(mapped, template),
         template,

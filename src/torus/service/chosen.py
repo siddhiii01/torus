@@ -17,6 +17,7 @@ from torus.core.types import FieldType
 from torus.mapping.answers import edit_distance
 from torus.mapping.rows import FieldObservation
 from torus.readers.general_vlm.transcription import compact_text
+from torus.service.address_papers import not_the_customers
 from torus.validate.format import date_parts
 from torus.validate.lookup import (
     big_cities,
@@ -72,7 +73,13 @@ def without_money(
                 and edit_distance(digits, own) == 1
                 and not _ACCOUNT.search(item.pdf_label or "")
             )
-        if parts is None or item.column_key not in {*parts.lines, parts.pin}:
+        if parts is None:
+            return False
+        if item.column_key in {*parts.lines, parts.city, parts.pin} and (
+            not_the_customers(item.pdf_label or "", item.section_id, item.text)
+        ):
+            return True
+        if item.column_key not in {*parts.lines, parts.pin}:
             return False
         bare = not re.search(r"[^\W\d_]", item.text)
         return bare and _MONEY.search(item.pdf_label or "") is not None

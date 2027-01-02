@@ -20,7 +20,9 @@ from torus.mapping.answers import edit_distance
 from torus.mapping.llm_mapper import is_secondary
 from torus.mapping.rows import FieldObservation
 from torus.readers.general_vlm.transcription import compact_text
+from torus.service.address_papers import compare_papers
 from torus.service.chosen import choose
+from torus.service.form_rows import rows_of_the_form
 from torus.service.home_places import places_of_text, sort_places
 from torus.validate.lookup import known_states
 
@@ -76,6 +78,7 @@ def one_home(
     home.pin_of_copy()
     sort_places(home)
     choose(home)
+    compare_papers(home)
     others = []
     for row in rows[1:]:
         other = Home(pages, dict(row), observations, template, parts, kinds)
@@ -86,7 +89,7 @@ def one_home(
         for row in others:
             if before and key in row and row[key].value == before:
                 row[key] = home.row[key]
-    return [home.row, *others]
+    return rows_of_the_form([home.row, *others], every, parts)
 
 
 def _alike(left: str, right: str) -> float:

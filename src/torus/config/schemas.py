@@ -2280,6 +2280,20 @@ class TemplateConfig(BaseModel):
             "borrower and guarantor on most pages: those words are not new people."
         ),
     )
+    known_facilities: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Kinds of loan as the bank notes them. Such a note replaces a printed "
+            "line of the form that was read as the nature of facility."
+        ),
+    )
+    other_roles: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "A row for each guarantor and co-applicant whom the papers name: the "
+            "customer type written for each. Empty: only the borrower gets rows."
+        ),
+    )
     secondary_sections: list[str] = Field(
         default_factory=list,
         description=(
