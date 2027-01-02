@@ -1048,8 +1048,10 @@ def _run_pipeline(
                 everything.append(saved)
 
             ctx.on_readings = collect
-        if args.ask_fields and args.second_look:
-            ctx.find_places = _local_word_finder()
+        # Switched off: about 14 s a page, and no value was shown to get better by it.
+        # The second look uses the strip the answer was read from. Uncomment to use it.
+        # if args.ask_fields and args.second_look:
+        #     ctx.find_places = _local_word_finder()
         if localization_cfg.second_reader or images_path is not None:
             finder = _local_word_finder()
             if localization_cfg.second_reader and localization_cfg.enabled:

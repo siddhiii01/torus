@@ -338,6 +338,7 @@ def _whole_on_form(
     first = specs[0]
     if first is None or len(parts.lines) < _TWO_PLACES:
         return list(observations)
+    landmarks = {_compact(label) for label in parts.landmark_labels}
     homes = [
         item
         for item in observations
@@ -345,6 +346,7 @@ def _whole_on_form(
         and not item.doubtful_page
         and item.page_type not in template.address_row_page_types
         and not is_secondary(item, template, first)
+        and _compact(item.pdf_label) not in landmarks
     ]
     if any(item.column_key == parts.lines[0] for item in homes):
         return list(observations)
@@ -358,11 +360,13 @@ def _whole_on_form(
             continue
         for text in carry_sections(texts):
             pieces = [p.strip(" .") for p in text.value.split(",") if p.strip(" .")]
+            while len(pieces) > 1 and _is_town_or_pin(pieces[-1]):
+                pieces.pop()  # they have columns of their own
             door = _DOOR_FIRST.fullmatch(pieces[0]) if pieces else None
             if (
                 text.asked_field not in parts.lines
                 or door is None
-                or len(pieces) < _TWO_PLACES
+                or "," not in text.value
                 or OTHER_SCRIPT.search(text.value)
             ):
                 continue
@@ -383,8 +387,7 @@ def _whole_on_form(
     _, _, item, label, rest = min(found, key=lambda entry: entry[:2])
     result = [*observations, item]
     if not homes:
-        *street, last = rest
-        placed = [", ".join(street), last] if street else [last]
+        placed = [", ".join(rest[:-1]), rest[-1]] if len(rest) > 1 else rest
         for spec, value in zip(specs[1:], placed, strict=False):
             if spec is not None and value:
                 result.append(_checked(item, spec, value, label))
@@ -397,6 +400,14 @@ def _whole_on_form(
         if piece.strip()
     )
     return result if alike else list(observations)
+
+
+def _is_town_or_pin(text: str) -> bool:
+    return (
+        re.fullmatch(r"(?:pin\W*)?\d{3}\s?\d{3}", text, re.IGNORECASE) is not None
+        or normalise_place(text) in big_cities()
+        or known_states().canonical(text) is not None
+    )
 
 
 def _whole_in_further_home(
@@ -656,6 +667,7 @@ def _taken_out_of_text(
         if len(word) > _SHORT_FORM
         and f" {word} " in f" {normalise_place(re.sub(r'[^A-Za-z]+', ' ', item.text))} "
     }
+    told: set[int] = set()
     for item in observations:
         spec = template.field(item.column_key)
         if spec is None or spec.type is not FieldType.ADDRESS or item.doubtful_page:
@@ -668,8 +680,18 @@ def _taken_out_of_text(
         if pin is not None and state_of_pin(pin) is not None:
             result.append(_checked(item, pin_spec, pin, WORKED_OUT_LABEL))
         if found is not None:
-            result.append(_checked(item, city_spec, found[0].name, WORKED_OUT_LABEL))
-    return result
+            zone = _ZONE.fullmatch(item.text.strip())
+            label: str | None = WORKED_OUT_LABEL
+            if (
+                zone is not None
+                and normalise_place(zone[1]) in big_cities()
+                # "Ch-82" may be a door, "Chennai - 82" is not.
+                and (item.column_key != parts.lines[0] or len(zone[1]) > _SHORT_FORM)
+            ):
+                told.add(id(item))  # "Kolkata - 29" alone is the city, not a line
+                label = item.pdf_label
+            result.append(_checked(item, city_spec, found[0].name, label))
+    return [item for item in result if id(item) not in told]
 
 
 def finish_addresses(
@@ -708,7 +730,7 @@ def _finish(
         door = parts.lines[0]
         read = row[door]
         _agreed_door(row, plan, parts, pages)
-        if row[door].value != read.value:
+        if row[door].value != read.value and template.keep_doubtful_from is None:
             row[door] = contested(read, row[door])
         _finish_lines(row, plan, template, parts)
         return row

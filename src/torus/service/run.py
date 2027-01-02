@@ -16,18 +16,20 @@ import json
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from threading import Lock
 from typing import Any, Protocol, runtime_checkable
 
 from torus.classify.apply import classify_page
 from torus.classify.factory import build_page_classifier
-from torus.classify.persons import assign_document_persons
+from torus.classify.persons import assign_persons
 from torus.config.schemas import (
     FieldSpec,
     LayoutConfig,
@@ -46,7 +48,6 @@ from torus.core.errors import IngestError, ReaderError
 from torus.core.models import (
     TRANSCRIPTION_METHOD,
     BBox,
-    Document,
     ExtractionResult,
     FieldLocalizationBatch,
     FieldLocalizationCandidate,
@@ -495,18 +496,15 @@ def _embedded_texts(embedded: Sequence[object]) -> dict[int, str]:
     return out
 
 
-def _preprocess(
-    document: Document,
-    config: TorusConfig,
-    progress: Callable[[int], None] | None = None,
-    skip: Collection[int] = (),
-) -> None:
+def _page_cleaner(config: TorusConfig) -> Callable[[Page], None]:
     pre = config.pipeline.preprocess
     orientation_vocabulary = tuple(
         cue for page_type in config.page_types.page_types for cue in page_type.text_cues
     )
 
-    def clean(page: Page) -> int:
+    def clean(page: Page) -> None:
+        if not page.has_image:
+            return
         apply_orientation(
             page,
             detect_orientation(
@@ -519,14 +517,42 @@ def _preprocess(
         apply_quality_repair(page, pre.quality_repair)
         apply_page_quality(page, pre.page_quality)
         apply_blank_detect(page, pre.blank_detect)
-        return page.index + 1
 
-    pages = [p for p in document.pages if p.has_image and p.index not in skip]
-    # Each page is cleaned on its own, so the order of work changes nothing.
-    with ThreadPoolExecutor(max_workers=pre.workers) as pool:
-        for done in pool.map(clean, pages):
+    return clean
+
+
+def _cleaned_pages(
+    pages: Sequence[Page],
+    config: TorusConfig,
+    progress: Callable[[int], None] | None = None,
+) -> Iterator[Page]:
+    """Each page in order, as soon as it is clean; the others go on meanwhile.
+
+    The queue has no limit: every page image is in memory from the start. Each
+    page is cleaned on its own, so the order of work changes nothing. ``progress``
+    gets the number of cleaned pages, from the cleaning threads.
+    """
+    clean = _page_cleaner(config)
+    lock = Lock()
+    done = 0
+
+    def work(page: Page) -> None:
+        nonlocal done
+        clean(page)
+        with lock:
+            done += 1
             if progress is not None:
                 progress(done)
+
+    pool = ThreadPoolExecutor(max_workers=config.pipeline.preprocess.workers)
+    try:
+        queue = [(page, pool.submit(work, page)) for page in pages]
+        for page, cleaned in queue:
+            cleaned.result()  # a page that cannot be cleaned stops the file
+            yield page
+    finally:
+        # A stopped run must not clean the rest of the file first.
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _fields_for_search(
@@ -614,7 +640,8 @@ def run_rectangles_only(path: Path, config: TorusConfig) -> tuple[Path, Path]:
     debug_dir = _debug_folder(data_root)
     pdf_out = debug_dir / f"{ing.document.id[:12]}-rectangles.pdf"
     log_out = debug_dir / f"{ing.document.id[:12]}-rectangles.jsonl"
-    _preprocess(ing.document, config)
+    for _ in _cleaned_pages(ing.document.pages, config):
+        pass
 
     from PIL import ImageDraw
 
@@ -2376,77 +2403,76 @@ def process_file(
             if page.index in untouched:
                 page.page_type = done_before[page.index].page_type
     to_read = [page for page in document.pages if page.index not in untouched]
+    total = len(document.pages)
     say(f"{path.name}: STEP 2/7 CLEAN: straighten, crop and repair the page image")
     step_started = time.perf_counter()
-    _preprocess(
-        document,
-        cfg,
-        progress=lambda done: say(
-            f"{path.name}: cleaned page {done}/{len(document.pages)}"
-        ),
-        skip=untouched,
-    )
-    for p in document.pages:
-        say(
-            f"{path.name}: page {p.index + 1}: rotated={p.rotated} blank={p.blank} "
-            f"low_quality={p.low_quality}"
-        )
-    say(f"{path.name}: cleaned in {time.perf_counter() - step_started:.1f}s")
-    checkpoint(
-        "preprocess",
-        [
-            {
-                "page": p.index,
-                "blank": p.blank,
-                "low_quality": p.low_quality,
-                "rotated": p.rotated,
-                "quality_score": p.quality_score,
-            }
-            for p in document.pages
-        ],
-    )
+
+    def cleaned(count: int) -> None:
+        say(f"{path.name}: cleaned page {len(untouched) + count}/{total}")
+        if count == len(to_read):
+            say(f"{path.name}: cleaned in {time.perf_counter() - step_started:.1f}s")
+
     texts = _embedded_texts(ing.embedded_text)
-    also_types: dict[int, list[str]] = {}
+    classifier: PageClassifier | None = None
     if ocr_only:
         say(
             f"{path.name}: OCR-only mode; skipping page classification and "
             "scanning all pages"
         )
-        owners: list[PageOwner] = []
         checkpoint("classify", {"skipped": True, "reason": "ocr_only_diagnostic"})
     else:
         say(f"{path.name}: STEP 3/7 PAGE TYPE: asking what kind of page this is")
         classifier = ctx.classifier or build_page_classifier(
             cfg.page_types, cfg.pipeline.classify, page_text_lookup=texts
         )
-        predictions = [classify_page(classifier, page) for page in to_read]
+
+    def prepare(page: Page) -> list[str]:
+        """Report a cleaned page and ask its type; also a second type when unsure."""
+        say(
+            f"{path.name}: page {page.index + 1}: rotated={page.rotated} "
+            f"blank={page.blank} low_quality={page.low_quality}"
+        )
+        checkpoint(
+            "preprocess",
+            {
+                "page": page.index,
+                "blank": page.blank,
+                "low_quality": page.low_quality,
+                "rotated": page.rotated,
+                "quality_score": page.quality_score,
+            },
+        )
+        if classifier is None:
+            return []
+        prediction = classify_page(classifier, page)
         checkpoint(
             "classification",
-            [
-                {
-                    "page": page.index + 1,
-                    "page_type": prediction.page_type,
-                    "confidence": prediction.confidence,
-                    "alternatives": prediction.alternatives,
-                    "blank": page.blank,
-                }
-                for page, prediction in zip(to_read, predictions, strict=True)
-            ],
+            {
+                "page": page.index + 1,
+                "page_type": prediction.page_type,
+                "confidence": prediction.confidence,
+                "alternatives": prediction.alternatives,
+                "blank": page.blank,
+            },
         )
-        for page, prediction in zip(to_read, predictions, strict=True):
-            say(
-                f"{path.name}: page {page.index + 1}: type is "
-                f"{prediction.page_type} (confidence {prediction.confidence:.2f})"
-            )
-        persons = assign_document_persons(
-            document, cfg.page_types, page_text_lookup=texts
+        say(
+            f"{path.name}: page {page.index + 1}: type is "
+            f"{prediction.page_type} (confidence {prediction.confidence:.2f})"
         )
-        checkpoint(
-            "classify",
-            [assignment.model_dump(mode="json") for assignment in persons.pages],
-        )
+        second = _second_type(prediction, cfg)
+        if second is None:
+            return []
+        say(f"{path.name}: page {page.index + 1}: unsure, also {second}")
+        return [second]
+
+    def find_owners() -> list[PageOwner]:
+        """Whose page each one is, from the page types known so far."""
+        if ocr_only:
+            return []
+        typed = [page for page in document.pages if page.page_type]
+        persons = assign_persons(typed, cfg.page_types, page_text_lookup=texts)
         one_person = ctx.template.one_person
-        owners = [
+        return [
             PageOwner(
                 page_index=p.page_index,
                 person_index=None if one_person else p.person_index,
@@ -2455,17 +2481,10 @@ def process_file(
             for p in persons.pages
         ]
 
-        for page, prediction in zip(to_read, predictions, strict=True):
-            second = _second_type(prediction, cfg)
-            if second is not None:
-                also_types[page.index] = [second]
-                say(f"{path.name}: page {page.index + 1}: unsure, also {second}")
-
     reasons: dict[tuple[str, str], str] = {}
     observations: list[FieldObservation] = []
     failed_pages: list[int] = []
     saved_pages: dict[int, SavedPage] = {}
-    total = len(document.pages)
 
     vision = cfg.pipeline.layout.vision_localization
 
@@ -2476,7 +2495,7 @@ def process_file(
             template_id=ctx.template.id,
             # A page limit means the file was not read whole: its length is unknown.
             page_count=len(document.pages) if limit is None else None,
-            owners=owners,
+            owners=find_owners(),
             pages=pages,
             config_hash=cfg.config_hash,
             asked=vision.enabled and vision.mode == "ask",
@@ -2488,66 +2507,75 @@ def process_file(
             if done_before
             else f"{path.name}: cannot continue: the file or the settings changed"
         )
-    for n, page in enumerate(document.pages, start=1):
-        page_started = time.perf_counter()
-        if page.index in done_before:
-            saved_page = done_before[page.index]
-            page.page_type = saved_page.page_type
-            saved_pages[page.index] = saved_page
-            observations.extend(observe_saved(readings([saved_page]), ctx.template))
-            say(f"{path.name}: page {n}/{total}: already read, not sent again")
-            continue
-        if ctx.images is not None:
-            ctx.images.page(page.index, page.page_type, page.image)
-        try:
-            observations.extend(
-                _observe_page(
-                    page,
-                    ctx,
-                    document.id,
-                    reasons,
-                    funnel=funnel,
-                    file_ordinal=file_ordinal,
-                    progress=lambda message: say(f"{path.name}: {message}"),
-                    diagnostic=checkpoint if debug_path is not None else None,
-                    ocr_only=ocr_only,
-                    saved_pages=saved_pages,
-                    also_types=also_types.get(page.index, ()),
+    # While the model reads one page, the next ones are being cleaned.
+    with closing(_cleaned_pages(to_read, cfg, cleaned)) as ready:
+        for n, page in enumerate(document.pages, start=1):
+            also_types: list[str] = []
+            if page.index not in untouched:
+                # Waits only when this page is not clean yet.
+                also_types = prepare(next(ready))
+            page_started = time.perf_counter()
+            if page.index in done_before:
+                saved_page = done_before[page.index]
+                page.page_type = saved_page.page_type
+                saved_pages[page.index] = saved_page
+                observations.extend(observe_saved(readings([saved_page]), ctx.template))
+                say(f"{path.name}: page {n}/{total}: already read, not sent again")
+                continue
+            if ctx.images is not None:
+                ctx.images.page(page.index, page.page_type, page.image)
+            try:
+                observations.extend(
+                    _observe_page(
+                        page,
+                        ctx,
+                        document.id,
+                        reasons,
+                        funnel=funnel,
+                        file_ordinal=file_ordinal,
+                        progress=lambda message: say(f"{path.name}: {message}"),
+                        diagnostic=checkpoint if debug_path is not None else None,
+                        ocr_only=ocr_only,
+                        saved_pages=saved_pages,
+                        also_types=also_types,
+                    )
                 )
+            except Exception as exc:  # noqa: BLE001
+                # One bad page must not lose the values of all the others.
+                failed_pages.append(n)
+                saved_pages[page.index] = SavedPage(
+                    index=page.index, page_type=page.page_type, unread=True
+                )
+                log.warning(
+                    "run_page_failed", stage="run", error_type=type(exc).__name__
+                )
+                say(
+                    f"{path.name}: page {n}/{total} FAILED ({type(exc).__name__}); "
+                    "continuing with the next page"
+                )
+                continue
+            checkpoint(
+                "layout_read_vote_page",
+                {
+                    "page": page.index,
+                    "observations": [
+                        o.model_dump(mode="json")
+                        for o in observations
+                        if o.page_index == page.index
+                    ],
+                },
             )
-        except Exception as exc:  # noqa: BLE001
-            # One bad page must not lose the values of all the others.
-            failed_pages.append(n)
-            saved_pages[page.index] = SavedPage(
-                index=page.index, page_type=page.page_type, unread=True
-            )
-            log.warning("run_page_failed", stage="run", error_type=type(exc).__name__)
+            if ctx.on_progress is not None and page.index in saved_pages:
+                ctx.on_progress(readings(list(saved_pages.values())))
+            if page.index in saved_pages and saved_pages[page.index].texts:
+                for line in page_summary(saved_pages[page.index], ctx.template):
+                    say(f"{path.name}: page {n}: {line}")
             say(
-                f"{path.name}: page {n}/{total} FAILED ({type(exc).__name__}); "
-                "continuing with the next page"
+                f"{path.name}: page {n}/{total} done "
+                f"({time.perf_counter() - page_started:.0f}s)"
             )
-            continue
-        checkpoint(
-            "layout_read_vote_page",
-            {
-                "page": page.index,
-                "observations": [
-                    o.model_dump(mode="json")
-                    for o in observations
-                    if o.page_index == page.index
-                ],
-            },
-        )
-        if ctx.on_progress is not None and page.index in saved_pages:
-            ctx.on_progress(readings(list(saved_pages.values())))
-        if page.index in saved_pages and saved_pages[page.index].texts:
-            for line in page_summary(saved_pages[page.index], ctx.template):
-                say(f"{path.name}: page {n}: {line}")
-        say(
-            f"{path.name}: page {n}/{total} done "
-            f"({time.perf_counter() - page_started:.0f}s)"
-        )
 
+    checkpoint("classify", [owner.model_dump(mode="json") for owner in find_owners()])
     if failed_pages:
         say(
             f"{path.name}: WARNING: {len(failed_pages)} page(s) FAILED and were not "

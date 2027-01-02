@@ -291,7 +291,7 @@ def _account_number(value: str, ctx: ValidationContext) -> str | None:
 
 # --- dates ------------------------------------------------------------------
 
-_DATE_DMY = re.compile(r"(\d{1,2})\s*([/.\-\s])\s*(\d{1,2})\s*\2\s*(\d{4})")
+_DATE_DMY = re.compile(r"(\d{1,2})\s*([/.\-:\s])\s*(\d{1,2})\s*\2\s*(\d{4})")
 _DATE_ISO = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 _DATE_COMPACT = re.compile(r"(\d{2})(\d{2})(\d{4})")  # comb-box DDMMYYYY
 
@@ -371,10 +371,16 @@ def _plain_name(value: str, _ctx: ValidationContext) -> str | None:
 
 _GENDERS = frozenset({"m", "f", "male", "female", "transgender", "other", "others"})
 
+# The one word as Indian forms and cards print it.
+_GENDERS_NATIVE = frozenset(
+    {"ஆண்", "பெண்", "पुरुष", "महिला", "स्त्री", "পুরুষ", "মহিলা"}
+    | {"ಪುರುಷ", "ಮಹಿಳೆ", "పురుషుడు", "స్త్రీ", "പുരുഷൻ", "സ്ത്രീ"}
+)
+
 
 def _gender(value: str, _ctx: ValidationContext) -> str | None:
-    word = re.sub(r"[^a-z]", "", value.casefold())
-    return None if word in _GENDERS else "not_a_gender"
+    word = re.sub(r"[^a-z]", "", value.casefold()) or value.strip(" .:")
+    return None if word in _GENDERS or word in _GENDERS_NATIVE else "not_a_gender"
 
 
 def _place_name(value: str, _ctx: ValidationContext) -> str | None:

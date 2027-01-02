@@ -52,14 +52,39 @@ from torus.readers.general_vlm.transcription import (
     locate_texts,
     unmatched_texts,
 )
+from torus.service.agreed import (
+    agreed,
+    parts_of_home,
+    sanctioned_by_papers,
+    work_without_year,
+)
+from torus.service.belongs import belonging, without_second_card
 from torus.service.confirm import confirm_cells
 from torus.service.consistency import mark_doubts, name_workplaces
-from torus.service.same_file import settle_small_slips, tidy_lines, typed_copy_first
-from torus.validate.format import parse_date
+from torus.service.misfits import (
+    one_date_format,
+    page_dates,
+    sanctioned_on,
+    without_misfits,
+    without_printed,
+    without_repeated_rows,
+)
+from torus.service.one_home import one_home
+from torus.service.proof import one_number_once, proven
+from torus.service.same_file import (
+    settle_small_slips,
+    tidy_lines,
+    typed_copy_first,
+    without_own_number,
+)
+from torus.service.whose import only_the_customers
+from torus.validate.format import date_parts, parse_date
 from torus.validate.lookup import big_cities, known_states, normalise_place
 from torus.validate.registry import run_validators
 
 REASON_LEFT_EMPTY = "LEFT EMPTY FOR NOW (leave_empty in the template)"
+_OLDEST = 75
+_CHILD = 12
 NOTE_FIRST_KEPT = "FIRST READING KEPT"
 
 
@@ -280,6 +305,8 @@ def _plain_numbers(
         text = item.text
         if spec is not None and "indian_mobile" in spec.validators:
             text = _COUNTRY_CODE.sub("", text)
+            if re.fullmatch(r"(?:\d[\s.]*){10}", text.strip()):
+                text = re.sub(r"[\s.]", "", text)
         elif (
             spec is not None
             and mobile is not None
@@ -383,9 +410,22 @@ def _grown_up(
         item
         for item in observations
         if item.column_key not in limits
-        or not isinstance(day := parse_date(item.text), date)
-        or day.year <= limits[item.column_key]
+        or _born_by(item.text, limits[item.column_key], year - _CHILD)
     ]
+
+
+def _born_by(text: str, latest: int, surely: int) -> bool:
+    """30/9/11 is 1911 or 2011: in a loan of 2008 no customer was born then.
+
+    A short year leaves only a child out, for a student of seventeen may sign.
+    """
+    day = parse_date(text)
+    if isinstance(day, date):
+        return day.year <= latest
+    short = date_parts(text)
+    if short is None:
+        return True
+    return any(surely - _OLDEST <= c + short[2] <= surely for c in (1900, 2000))
 
 
 def _passbook_accounts(
@@ -563,7 +603,12 @@ def _one_word_per_choice(
             rf"\b(?:{spec.value_pattern})\b", item.text.upper()
         ):
             continue
-        known = spec.output.value_map.get(words(item.text))
+        # words() drops the vowel signs of Indian letters: look the word up whole.
+        choices = spec.output.value_map
+        known = choices.get(words(item.text)) or choices.get(item.text.strip(" .:"))
+        label = words(item.pdf_label or "")
+        if known and len(label) > 1 and label in choices and not item.text.isascii():
+            continue  # "Female" beside its own translation: a printed choice
         result.append(item.model_copy(update={"text": known}) if known else item)
     return result
 
@@ -614,15 +659,32 @@ def _mapped(
         observations = _without_other_kinds(observations, template)
         observations = _grown_up(read, observations, template)
         observations = [*observations, *_passbook_accounts(saved, template)]
+        observations = without_own_number(saved.file_stem, observations, template)
+        observations = without_misfits(read, observations, template, saved.file_stem)
+        observations = without_second_card(read, observations, template)
+        observations = only_the_customers(read, observations, template, saved.file_stem)
+        observations = belonging(read, observations, template, saved.file_stem)
+        kinds = {page.index: page.page_type for page in saved.pages}
+        observations = agreed(read, observations, template, kinds)
+        every = [(page.index, page.texts) for page in saved.pages]
+        observations = proven(every, observations, template, saved.file_stem)
+        dated = page_dates(read, kinds)
+        observations = [
+            item
+            for item in sanctioned_on(read, [*observations, *dated], template)
+            if template.field(item.column_key) is not None
+        ]
+        observations = sanctioned_by_papers(read, kinds, observations, template)
     observations = _plain_numbers(observations, saved, template)
     if template.asked:
         observations = _account_on_most_pages(observations, template)
     if template.asked:
         observations = settle_small_slips(read, observations, template)
     observations = name_workplaces(read, observations, template)
-    observations = prepare_addresses(read, observations, template)
+    written = without_printed(read, template) if template.asked else read
+    observations = prepare_addresses(written, observations, template)
     if template.asked:
-        kinds = {page.index: page.page_type for page in saved.pages}
+        observations = parts_of_home(observations, template)
         observations = typed_copy_first(read, observations, template, kinds)
         observations = _no_place_as_line(observations, template)
     observations = mark_doubts(read, observations, template)
@@ -639,7 +701,11 @@ def _mapped(
     )
     mapped = finish_addresses(mapped, plan.rows, template, read)
     if template.asked:
-        mapped = tidy_lines(mapped, template)
+        mapped = one_date_format(tidy_lines(mapped, template), template)
+        mapped = one_home(read, mapped, observations, template, kinds, every)
+        mapped = one_number_once(work_without_year(mapped, template), template)
+        mapped, planned = without_repeated_rows(mapped, plan.rows, template)
+        return mapped, planned, list(observations)
     return mapped, plan.rows, list(observations)
 
 

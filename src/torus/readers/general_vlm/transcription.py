@@ -444,6 +444,8 @@ def _pin_or_text(field: FieldSpec, value: str) -> str | None:
     """
     if field.type is FieldType.EMAIL and "@" in value:
         return "".join(value.split())
+    if "indian_state" in field.validators:
+        return _STATE_AND_PIN.sub("", value)
     if field.type is not FieldType.PIN or not _WORD.search(value):
         return value
     pins = set(_PIN_IN_TEXT.findall(value))
@@ -538,6 +540,7 @@ def locate_texts(
 
 # Numbers with one fixed pattern: joined parts that fit it are no coincidence.
 _FIXED_PATTERNS = frozenset({"driving_licence", "epic", "pan", "passport"})
+_STATE_AND_PIN = re.compile(r"(?<=[A-Za-z])[\s,.\-:]*\d{3}\s?\d{3}\W*$")
 _NUMBER_START = re.compile(r"[A-Z]{1,5}[\s\-/]*\d{0,4}")
 
 

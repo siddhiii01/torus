@@ -115,11 +115,11 @@ def test_a_house_number_other_places_contradict_is_left_empty() -> None:
         (other, "Address 2", "SAMPLE LANE", "address_line2", 0.95),
     ]
     bill: Text = ("", "", "10 SAMPLE LANE", "address_line1", 0.95)
-    cell = _rows(("application_form", form), ("bank_statement", [bill]))[0][
-        "address_line1"
-    ]
+    pages = [("application_form", form), ("bank_statement", [bill])]
+    cell = _rows(*pages, template=STRICT)[0]["address_line1"]
     assert cell.value is None
     assert "16" in (cell.reason or "") and "10" in (cell.reason or "")
+    assert _rows(*pages)[0]["address_line1"].value == "10"  # written for a check
 
 
 def test_a_row_without_a_first_line_keeps_its_type() -> None:

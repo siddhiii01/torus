@@ -62,6 +62,14 @@ class RunLog(logging.Handler):
         self(f"  {record.getMessage()}")
 
     def __call__(self, message: str) -> None:
+        # Pages are cleaned while others are read: one line at a time.
+        self.acquire()
+        try:
+            self._write(message)
+        finally:
+            self.release()
+
+    def _write(self, message: str) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
         if self.path is not None:
             saved = message

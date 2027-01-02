@@ -1960,6 +1960,8 @@ class FieldSpec(BaseModel):
         ),
     )
     derived_from: str | None = None
+    # Written, for a person to check, when the paper is there but not its title.
+    derived_unclear_code: str | None = None
     derived_page_types: list[str] = Field(
         default_factory=list,
         description="Page types that prove a document_present / document_code column.",

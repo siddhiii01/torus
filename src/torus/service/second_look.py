@@ -89,6 +89,11 @@ _GUESS = 0.5  # below this the model itself thinks another text is as likely
 _ROW = 0.008  # answers of one row differ this much in height on the page
 _LETTER_MAX = 0.02  # share of the page width one printed letter can take
 _FEW_ROWS = 0.08
+_LINES_OF_ADDRESS = 2
+_LANDMARK_WANTED = (
+    "Only the landmark of this address: a known place it is near, opposite or behind. "
+    "Not its area, street or city."
+)
 _ONE_COLUMN = 0.3
 
 Ask = Callable[[int, Sequence[Question]], Sequence[SecondAnswer]]
@@ -399,6 +404,49 @@ def _printed_alone(label: BBox, on_page: Sequence[Word]) -> bool:
     )
 
 
+def missing_landmarks(page: SavedPage, template: TemplateConfig) -> list[_Doubt]:
+    """Each address of a form that came back without its landmark, asked for once.
+
+    Many forms have the box at the end of the third line, where it is easily missed.
+    "Nothing there" is a normal reply.
+    """
+    parts = template.address_parts
+    spec = template.field(parts.lines[-1]) if parts else None
+    if parts is None or spec is None or not parts.landmark_labels:
+        return []
+    if page.page_type != "application_form" or page.doubtful or page.unread:
+        return []
+    names = {compact_text(x) for x in parts.landmark_labels}
+    near = tuple(f"{words(w)} " for w in parts.landmark_words)
+    blocks: dict[str, list[TranscribedText]] = {}
+    for text in carry_sections(page.texts):
+        blocks.setdefault(section_key(text.section), []).append(text)
+    found: list[_Doubt] = []
+    for name, texts in blocks.items():
+        lines = [t for t in texts if t.asked_field in parts.lines]
+        cells = {t.asked_field for t in texts}
+        if (
+            name == "unknown"
+            or len({t.asked_field for t in lines}) < _LINES_OF_ADDRESS
+            or not cells & {parts.city, parts.pin}
+            or any(
+                compact_text(t.label) in names or f"{words(t.value)} ".startswith(near)
+                for t in texts
+            )
+        ):
+            continue
+        last = max(lines, key=lambda t: parts.lines.index(str(t.asked_field)))
+        text = TranscribedText(
+            section=last.section,
+            label=parts.landmark_labels[0],
+            value="",
+            piece=last.piece,
+            asked_field=spec.key,
+        )
+        found.append(_Doubt([], text, [spec], {NOTHING_READ}))
+    return found
+
+
 def make_question(
     doubt: _Doubt, on_page: Sequence[Word], labels: Mapping[int, BBox]
 ) -> Question:
@@ -448,6 +496,8 @@ def _wanted(doubt: _Doubt) -> str:
     """Which part to return. An address that was not split is wanted whole."""
     if doubt.text.asked_field is None:
         return ""
+    if not doubt.items:
+        return _LANDMARK_WANTED
     if len(_address_lines(doubt)) > 1:
         return "The whole address."
     return doubt.fields[0].short_description or description_for_reading(doubt.fields[0])
@@ -532,7 +582,7 @@ def apply_answer(
                 model_confidence=answer.confidence,
                 second_look="changed",
             )
-            for key in named or [None]
+            for key in named or [doubt.text.asked_field]
         ]
         texts.extend(place_texts(new, on_page))
 
@@ -541,9 +591,11 @@ def apply_answer(
         # Nothing was read the first time: only a sound, sure answer may fill it.
         if (
             answer.outcome != READ
-            or not question.located
-            or (answer.confidence or 0.0) < below
+            or not (question.located or asked)
+            # An unsure landmark is written for a check; it is never left out.
+            or (answer.confidence or 0.0) < (_GUESS if asked else below)
             or not passes(answer.value, doubt.fields, page.page_type)
+            or (asked and _said_already(page, doubt.text, second))
         ):
             return page, "still empty"
         added(answer.value)
@@ -613,6 +665,16 @@ def apply_answer(
     return page.model_copy(update={"texts": texts}), outcome
 
 
+def _said_already(page: SavedPage, asked: TranscribedText, value: str) -> bool:
+    """The closer look gave back another box of the same address."""
+    own = section_key(asked.section)
+    return len(value) < _BACKED_MIN or any(
+        value in compact_text(text.value)
+        for text in carry_sections(page.texts)
+        if section_key(text.section) == own
+    )
+
+
 def look_twice(
     pages: Mapping[int, SavedPage],
     images: Mapping[int, Image.Image],
@@ -636,6 +698,10 @@ def look_twice(
         f"{len(doubts)} page(s)"
         + "".join(f"; {name}: {count}" for name, count in sorted(reasons.items()))
     )
+    if only_unsure:
+        for index, page in pages.items():
+            if missing_landmarks(page, template):
+                doubts.setdefault(index, [])
     for number, (index, group) in enumerate(doubts.items()):
         say(f"second look: {number}/{len(doubts)} page(s) done")
         if index not in images:
@@ -646,12 +712,14 @@ def look_twice(
             say(f"page {index + 1}: word finder FAILED ({type(exc).__name__})")
             on_paper = []
         labels = find_labels(pages[index].texts, on_paper)
+        if only_unsure:
+            group = [*group, *missing_landmarks(pages[index], template)]
         questions = [make_question(doubt, on_paper, labels) for doubt in group]
         # An empty label whose place is unknown gives nothing closer to look at.
         pairs = [
             (doubt, question)
             for doubt, question in zip(group, questions, strict=True)
-            if doubt.items or question.located
+            if doubt.items or question.located or doubt.text.asked_field
         ]
         if not pairs:
             continue

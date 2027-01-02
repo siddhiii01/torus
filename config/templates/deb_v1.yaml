@@ -45,10 +45,11 @@ document_kinds:
   - {id: pan_card, page_types: [id_card], words: [income tax department, permanent account number], number_field: pan, source_text: Pan card}
   - {id: aadhaar_card, page_types: [id_card], words: [aadhaar, unique identification authority], number_field: aadhaar_no, source_text: Aadhaar card}
   - {id: passport, page_types: [id_card], words: [passport], number_field: passport, source_text: Passport}
-  - {id: passbook, page_types: [bank_statement], words: [passbook, pass book], source_text: Passbook}
-  - {id: sanction_ticket, page_types: [sanction_letter], words: [sanction ticket, date of the sanction disbursement, documents to be executed], source_text: Sanction ticket, code: ST}
+  - {id: passbook, page_types: [bank_statement], words: [passbook, pass book, opened on, either or survivor], source_text: Passbook}
+  - {id: sanction_ticket, page_types: [sanction_letter], words: [sanction ticket, san tkt, sanction of credit facility, date of the sanction disbursement, documents to be executed], source_text: Sanction ticket, code: ST}
   - {id: sanction_letter, page_types: [sanction_letter], words: [sanction letter], source_text: Sanction letter, code: SL}
   - {id: sanction_advice, page_types: [sanction_letter], words: [sanction advice], source_text: Sanction advice, code: SA}
+  - {id: proceeds_letter, page_types: [promissory_note, sanction_letter, loan_agreement], words: [disposal of proceeds], source_text: Other page}
   - {id: promissory_note, page_types: [promissory_note], source_text: DPN, code: DPN}
   - {id: loan_agreement, page_types: [loan_agreement], source_text: Agreement}
 # Words of the Remark column, in the client's order.
@@ -425,7 +426,7 @@ fields:
     critical: true
     match: normalised
     passthrough: false
-    output: {value_map: {m: Male, male: Male, f: Female, female: Female}}
+    output: {value_map: {m: Male, male: Male, f: Female, female: Female, ஆண்: Male, பெண்: Female, पुरुष: Male, महिला: Female, स्त्री: Female, পুরুষ: Male, মহিলা: Female, ಪುರುಷ: Male, ಮಹಿಳೆ: Female, పురుషుడు: Male, స్త్రీ: Female, പുരുഷൻ: Male, സ്ത്രീ: Female}}
     pdf_labels:
       - "Gender"
       - "Sex"
@@ -648,7 +649,7 @@ fields:
     length: 10
     validators: [indian_mobile]
     look_in: [application_form, form_continuation, verification_report, sanction_letter, promissory_note, loan_agreement]
-    ask_also_on: [bank_statement]
+    ask_also_on: [bank_statement, other]
     cardinality: per_person
     critical: true
     match: normalised
@@ -663,6 +664,8 @@ fields:
       - "Mobile Number"
       - "Cell No"
       - "Contact No"
+      - "Mob"
+      - "Mob No"
 
   - key: mobile_no_1
     excel_header: "Mobile No 1"
@@ -829,6 +832,7 @@ fields:
     type: text
     charset: digits
     validators: [std_code]
+    must_pass_checks: true
     look_in: [application_form, form_continuation, verification_report]
     cardinality: per_address
     critical: false
@@ -887,6 +891,7 @@ fields:
     type: text
     charset: alphanumeric
     validators: [cin]
+    must_pass_checks: true
     value_pattern: "[LU][0-9]{5}[A-Z]{2}[0-9]{4}[A-Z]{3}[0-9]{6}"
     value_pattern_any_label: true
     pdf_labels:
@@ -908,19 +913,19 @@ fields:
       WHERE TO LOOK: "Savings Account No", "SB Account No" or "Account No." in the bank details of the form, on a passbook, or in loan papers that name the savings account. It may be handwritten beside "SB" or "SB A/c" at the top of a form.
       HOW TO CHOOSE: The page must show that it is a savings account and that it is this person's. A bare "Account No." counts only among this person's bank details.
       NOT: The loan account number, credit card number, current or cash-credit account, the account or customer number on a telephone, electricity or card bill, application number, customer ID or IFSC code.
-      FORMAT: Digits only, normally 9 to 18. Older accounts may be as short as 5.
+      FORMAT: Digits only, normally 9 to 18. Older accounts may be as short as 4.
       IF MISSING: Choose none.
     type: account
     charset: digits
     validators: [account_number]
     look_in: [application_form, form_continuation, other, sanction_letter, promissory_note, loan_agreement]
-    ask_not_labels: [""]
+    ask_not_labels: ["", "Card Number", "Card No", "Credit Card No", "Credit Card Number"]
     cardinality: per_person
     critical: true
     match: normalised
     passthrough: false
     expected_pages_only: true
-    min_digits: 5
+    min_digits: 4  # four only from the account box of a form, see belongs.py
     pdf_labels:
       - "Account No."
       - "Savings"
@@ -928,6 +933,9 @@ fields:
       - "SB Account No"
       - "A/c No"
       - "Savings A/c No"
+      - "SB"
+      - "SB A/c"
+      - "SB Account"
 
   - key: source_of_savings_acc_no
     excel_header: "Source of Savings acc No."
@@ -1315,6 +1323,7 @@ fields:
     type: date
     charset: digits
     validators: [date]
+    must_pass_checks: true
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
     ask_not_labels: ["", Date, Dated, Dt]
     ask_label_words: [sanction, sanctioned]
@@ -1349,6 +1358,9 @@ fields:
     output: {not_found_text: "Not found"}
     derived: document_code
     derived_page_types: [sanction_letter]
+    derived_unclear_code: ST  # the usual paper in the client's own sheet
+    # Three of these on one page make it a sanction ticket without its title.
+    derived_words: [nature of facility, name of the party, margin, limit, interest, period, periodicity, repayment, security, securities, documentation, guarantor, unit]
 
   - key: application_form
     excel_header: "Application Form (Loan Facility Remark)"
@@ -1435,6 +1447,7 @@ fields:
     output: {not_found_text: "Not found"}
     pdf_labels:
       - "Nature of Facility"
+      - "Facilities sanctioned"
       - "Type of Facility"
       - "Facility"
       - "Nature of Loan"
@@ -1575,7 +1588,7 @@ fields:
     must_pass_checks: true
     min_model_confidence: 0.5
     look_in: [sanction_letter, promissory_note, loan_agreement, application_form, form_continuation, other]
-    ask_not_labels: [""]
+    best_documents: [sanction_ticket, sanction_letter, sanction_advice]
     cardinality: per_pack
     critical: false
     match: normalised

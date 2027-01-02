@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from torus.config.schemas import (
@@ -35,6 +35,7 @@ REASON_EVIDENCE_PAGE = "page_of"
 REASON_FILE_NAME = "from_file_name"
 REASON_FILE_NAME_ON_PAGE = "FILE NAME AND PAGE SAY THE SAME"
 REASON_RULE = "filled_by_rule"
+_TERMS_OF_A_TICKET = 3
 REASON_UNKNOWN_DOCUMENT = "document_found_but_kind_unclear"
 REASON_NO_SUCH_PAGE = "no_page_of_this_kind_found"
 NOT_READ = "NOT READ:"  # how the note of every worked-out value starts
@@ -109,21 +110,39 @@ def best_documents_first(
 ) -> list[FieldObservation]:
     """Where a column's own document answers it, other pages only fill a gap."""
     kinds = page_kinds(pages, template)
+    by_id = {kind.id: kind for kind in template.document_kinds}
+    best_types = {
+        f.key: {t for name in f.best_documents for t in by_id[name].page_types}
+        for f in template.fields
+        if set(f.best_documents) <= set(by_id)
+        and any(name.startswith("sanction") for name in f.best_documents)
+    }
 
     def on_best(item: FieldObservation) -> bool:
         spec, kind = template.field(item.column_key), kinds.get(item.page_index)
         return spec is not None and kind is not None and kind.id in spec.best_documents
 
-    answered = {
-        item.column_key
-        for item in observations
-        if on_best(item)
-        and not item.doubtful_page
-        and all(check.passed for check in item.validator_results)
-    }
+    def on_untitled(item: FieldObservation) -> bool:
+        return kinds.get(item.page_index) is None and item.page_type in best_types.get(
+            item.column_key, ()
+        )
+
+    def columns(on: Callable[[FieldObservation], bool]) -> set[str]:
+        return {
+            item.column_key
+            for item in observations
+            if on(item)
+            and not item.doubtful_page
+            and all(check.passed for check in item.validator_results)
+        }
+
+    answered = columns(on_best)
+    # A bank paper whose title was not read counts when no titled one answers.
+    untitled = columns(on_untitled) - answered
     return [
         item.model_copy(update={"off_route": True})
-        if item.column_key in answered and not on_best(item)
+        if (item.column_key in answered and not on_best(item))
+        or (item.column_key in untitled and not on_untitled(item))
         else item
         for item in observations
     ]
@@ -225,9 +244,10 @@ def _evidence_page(
     if source is None or not source.value:
         return None
     pages = {item.page_index for item in source.evidence}
-    if len(pages) != 1:
-        return None  # several pages: which one is a reviewer's decision
-    page = pages.pop()
+    if not pages:
+        return None
+    # Of several pages with this figure the first is named, as is a page of its own.
+    several, page = len(pages) > 1, min(pages)
     # The same figure on a sanction document: that is the page to name.
     same = _figure(source.value)
     coded = [
@@ -241,7 +261,7 @@ def _evidence_page(
         and other.id in spec.best_documents
     ]
     here = kinds.get(page)
-    if coded and (here is None or not here.code):
+    if coded and (several or here is None or not here.code):
         page = coded[0].page_index
     kind = kinds.get(page)
     code = f"({kind.code})" if kind is not None and kind.code else ""
@@ -321,6 +341,9 @@ def _address_home(
     known = [c for c in cells if kinds.get(c.evidence[0].page_index) is not None]
     if known and kinds.get(first.evidence[0].page_index) is None:
         cells, first = known, known[0]
+    form = kinds.get(first.evidence[0].page_index)
+    if form is not None and "application_form" in form.page_types:
+        return first  # the customer's own form goes before papers that copy it
     count = Counter(cell.evidence[0].page_index for cell in cells)
     most = max(count.values())
     if count[first.evidence[0].page_index] == most:
@@ -411,16 +434,26 @@ def _document(
         if kind is not None and kind.code:
             return _rule_value(spec, kind.code, [_page_evidence(page.index)])
     evidence = [_page_evidence(found[0].index)]
-    return _rule_value(spec, None, evidence, reason=REASON_UNKNOWN_DOCUMENT)
+    wanted = {words(word) for word in spec.derived_words}
+    terms = (
+        sum(f" {term} " in f" {words(page.text)} " for term in wanted) for page in found
+    )
+    code = spec.derived_unclear_code if max(terms) >= _TERMS_OF_A_TICKET else None
+    return _rule_value(spec, code, evidence, reason=REASON_UNKNOWN_DOCUMENT)
 
 
 def _found_fields(
     spec: FieldSpec, row: Row, template: TemplateConfig
 ) -> FieldValue | None:
     labels: dict[str, Evidence] = {}
+    lines = template.address_parts.lines if template.address_parts else []
     for key, label in template.found_labels.items():
-        value = row.get(key)
-        if value is not None and value.value and value.evidence:
+        # An address without a house number has no first line, but it was found.
+        same = lines if key in lines else [key]
+        value = next(
+            (v for k in same if (v := row.get(k)) and v.value and v.evidence), None
+        )
+        if value is not None:
             labels.setdefault(label, value.evidence[0])
     if not labels:
         return None

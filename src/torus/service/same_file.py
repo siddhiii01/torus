@@ -44,6 +44,8 @@ def settle_small_slips(
 ) -> list[FieldObservation]:
     """Before the addresses are laid out."""
     observations = _without_misplaced(pages, observations, template)
+    observations = _without_town_as_line(observations, template)
+    observations = _without_office_on_card(observations, template)
     found = [*observations, *_area_codes(pages, observations, template)]
     found += _written_role(observations, template)
     found = _without_fragments(found, template)
@@ -52,6 +54,52 @@ def settle_small_slips(
     found = _known_state(found, template)
     found = _surest_spelling(found, template)
     return _agreed_pin(pages, found, template)
+
+
+def without_own_number(
+    file_stem: str, observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """The loan of this file is never the customer's savings account.
+
+    Loan papers print its number beside words such as "Account No." too. The file
+    bears that number when the template has a column filled from the file name.
+    """
+    bears = any(
+        f.derived == "file_name" and re.fullmatch(f.file_name_pattern or "", file_stem)
+        for f in template.fields
+    )
+    accounts = {f.key for f in template.fields if f.type is FieldType.ACCOUNT}
+    return [
+        item
+        for item in observations
+        if not bears
+        or item.column_key not in accounts
+        or re.sub(r"\D", "", item.text) != file_stem
+    ]
+
+
+def _without_town_as_line(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """ "Town - 600001" is the end of an address, never its door number or street.
+
+    It stays when nothing else tells the town or the PIN code of the file.
+    """
+    parts = template.address_parts
+    if parts is None:
+        return list(observations)
+    told = {item.column_key for item in observations}
+    if parts.city not in told or parts.pin not in told:
+        return list(observations)
+    return [
+        item
+        for item in observations
+        if item.column_key not in parts.lines or not _TOWN_AND_PIN.match(item.text)
+    ]
+
+
+# At most three words without a digit, then a PIN code and nothing else.
+_TOWN_AND_PIN = re.compile(r"^\W*(?:[^\W\d]+\W+){1,3}\d{3}\s?\d{3}\W*$")
 
 
 def _without_misplaced(
@@ -126,6 +174,41 @@ def _is_rating(item: FieldObservation, headings: Mapping[tuple[int, str], str]) 
     return len(choices) > _FEW and own in {compact_text(c) for c in choices}
 
 
+def _without_office_on_card(
+    observations: Sequence[FieldObservation], template: TemplateConfig
+) -> list[FieldObservation]:
+    """A staff card prints the employer's address: it is not another home.
+
+    Known by an address line that the form gives under its office heading.
+    """
+    parts = template.address_parts
+    if parts is None:
+        return list(observations)
+    at_work = [
+        item.text
+        for item in observations
+        if item.column_key in parts.lines
+        and item.page_type != "id_card"
+        and _OFFICE.search((item.section_id or "").replace("_", " "))
+    ]
+    address = {*parts.lines, parts.city, parts.pin, parts.state}
+    cards = {
+        item.page_index
+        for item in observations
+        if item.page_type == "id_card"
+        and item.column_key in parts.lines
+        and len(compact_text(item.text)) >= _WHOLE_LINE
+        and any(_alike(item.text, text) >= _SAME_PLACE for text in at_work)
+    }
+    return [
+        item
+        for item in observations
+        if item.page_index not in cards or item.column_key not in address
+    ]
+
+
+_OFFICE = re.compile(r"\b(?:office|employer|company|business)\b", re.IGNORECASE)
+_WHOLE_LINE = 8  # letters and digits: shorter texts are alike by chance
 _WORD = re.compile(r"[^\W\d_]+")
 _NOT_CONFIRMED = ("unclear", "not_found")
 _COMPANY_LINE = re.compile(

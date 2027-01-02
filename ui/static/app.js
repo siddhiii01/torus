@@ -343,10 +343,13 @@ function stages(run, mine) {
   const failed = run.state === "failed";
   // The program before the last restart sent plain names.
   const steps = run.steps ?? run.stages.map((name, index) => [index + 1, name]);
-  // Steps 4 and 5 repeat for every page, so both are open until the last page.
-  const inPages = step === 4 || step === 5;
+  // Steps 3 to 5 repeat for every page, so all are open until the last page.
+  const inPages = step >= 3 && step <= 5;
+  // The next pages are cleaned while the model reads the first ones.
+  const cleaning = inPages && cleaned < pages;
   const items = steps.map(([number, name], index) => {
-    const now = step === number || (inPages && (number === 4 || number === 5));
+    const now = step === number || (inPages && number >= 3 && number <= 5)
+      || (cleaning && number === 2);
     const past = !now && number < step;
     const again = number === 5.5; // the second look has its own pages
     const total = again ? to_look : pages;
@@ -357,7 +360,7 @@ function stages(run, mine) {
       : counted ? `${count} of ${total} pages` : "Running…";
     return el(`li.${kind}`, {}, el("span.mark", {}, past ? "✓" : String(index + 1)),
       el("span", {}, name), el("span", {}, text),
-      counted && !failed && !(number === 4 && steps.some(([other]) => other === 5))
+      counted && !failed && !(number === 3 || (number === 4 && steps.some(([other]) => other === 5)))
         ? el("progress", { max: total, value: count, "aria-label": name }) : null);
   });
   const stop = failed ? null : el("button.stop", { type: "button" }, "■ Stop");

@@ -112,7 +112,8 @@ _SHORT = (
     "that was filled in for this case: handwritten, typed, stamped, ticked, or printed "
     "on a card or bill as its holder's details. Include notes written by hand above "
     "the title, in a margin or across the form; without a printed label, label is "
-    '"". An area code (STD) in its own box is an answer of its own.\n'
+    '"". An area code (STD) in its own box is an answer of its own, and so is the '
+    "number of an identity card, which often has no label.\n"
     "2. Do not list what is the same on every copy: labels, headings, instructions, "
     "terms and unticked choices. A part with only such text has no answers: return an "
     "empty list.\n"

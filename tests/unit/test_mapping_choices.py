@@ -167,10 +167,10 @@ def test_an_account_on_a_bill_and_a_card_number_are_other_things(
     row = _row(template, ("bank_statement", bill))
     assert row["savings_account_no"].value is None
     assert row["ration_card"].value is None
-    form = [_text("Account No.", "1234"), _text("-", "12/A/1234567")]
+    form = [_text("Account No.", "123"), _text("-", "12/A/1234567")]
     row = _row(template, ("application_form", form))
     assert row["savings_account_no"].value is None  # noted, not written
-    assert "1234" in (row["savings_account_no"].reason or "")
+    assert "123" in (row["savings_account_no"].reason or "")
     assert row["ration_card"].value == "12/A/1234567"
 
 
